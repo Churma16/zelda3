@@ -58,5 +58,20 @@ void Hud_Rebuild();
 const uint16 *Hud_GetItemBoxPtr(int item);
 int GetCurrentItemButtonIndex();
 uint8 *GetCurrentItemButtonPtr(int i);
+bool Hud_XHoldsItem();
 
 void Hud_HandleItemSwitchInputs();
+void Hud_CycleItem(bool direction);
+int Hud_GetItemCount();
+uint8 Hud_GetItemAtPosition(int pos);
+bool Hud_HaveItem(uint8 item);
+bool Hud_HealthIsLow();
+void Hud_SelectBottle();
+const uint16 *Hud_GetItemIconTiles(uint8 item);
+void Hud_EquipItem(uint8 item);
+// For the modern menu (src/modern_menu.c): the cursor step of Hud_NormalMenu, without its
+// drawing. |dir| is 0 up, 1 down, 2 left, 3 right. It moves the item of the button the
+// player holds (GetCurrentItemButtonIndex), or with |reorder| the place of the Y item in
+// the item order. Returns true when something changed.
+bool Hud_MenuStep(int dir, bool reorder);
+bool Hud_HaveAnyItems();

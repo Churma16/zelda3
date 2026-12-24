@@ -50,6 +50,24 @@ void ppu_reset(Ppu* ppu) {
   ppu->extraLeftCur = 0;
   ppu->extraRightCur = 0;
   ppu->extraBottomCur = 0;
+  ppu->extraTop = 0;
+  ppu->extraTopCur = 0;
+  ppu->extraBottomMax = 16;
+  ppu->lineHidden = false;
+  ppu->frameShiftX = 0;
+  ppu->hudShiftY = 0;
+  ppu->hudCutLeft = ppu->hudCutRight = 0;
+  ppu->textShiftX = ppu->textShiftY = 0;
+  ppu->irisOn = false;
+  ppu->objPosOn = false;
+  ppu->outsideFill = NULL;
+  ppu->outsideFront = NULL;
+  ppu->sideArt = NULL;
+  ppu->seamLayer = 0;
+  ppu->seamSkySrc = 0;
+  ppu->seamSkyHere = false;
+  ppu->seamSkyKeep = 0;
+  ppu->windowShift = 0;
   ppu->vramPointer = 0;
   ppu->vramIncrementOnHigh = false;
   ppu->vramIncrement = 1;
@@ -158,41 +176,185 @@ static inline void ClearBackdrop(PpuPixelPrioBufs *buf) {
 }
 
 
-void ppu_runLine(Ppu *ppu, int line) {
-  if(line != 0) {
-    if (ppu->mosaicSize != ppu->lastMosaicModulo) {
-      int mod = ppu->mosaicSize;
-      ppu->lastMosaicModulo = mod;
-      for (int i = 0, j = 0; i < countof(ppu->mosaicModulo); i++) {
-        ppu->mosaicModulo[i] = i - j;
-        j = (j + 1 == mod ? 0 : j + 1);
-      }
+// The width of the frame left and right of the SNES screen.
+static inline int PpuViewLeft(Ppu *ppu) {
+  return ppu->extraLeftRight + ppu->frameShiftX;
+}
+
+static inline int PpuViewRight(Ppu *ppu) {
+  return ppu->extraLeftRight - ppu->frameShiftX;
+}
+
+// Zoom out: does the game move the text of BG3 this frame?
+static inline bool PpuTextShifted(Ppu *ppu) {
+  return (ppu->textShiftX | ppu->textShiftY) != 0;
+}
+
+// Zoom out: the span of the iris over the whole frame (window 1) on |line|.
+static void PpuIrisLine(Ppu *ppu, int line) {
+  int dy = line - 1 - ppu->irisY, ry = ppu->irisRadiusY, half = -1;
+  if (dy > -ry && dy < ry) {
+    // The square root of (ry * ry - dy * dy) * 256, a bit at a time.
+    int v = (ry * ry - dy * dy) << 8, root = 0;
+    for (int bit = 1 << 12; bit != 0; bit >>= 1) {
+      if ((root + bit) * (root + bit) <= v)
+        root += bit;
     }
-    // evaluate sprites
-    ClearBackdrop(&ppu->objBuffer);
-    ppu->lineHasSprites = !ppu->forcedBlank && ppu_evaluateSprites(ppu, line - 1);
+    half = ppu->irisRadiusX * root / (ry << 4);
+  }
+  ppu->irisLeft = ppu->irisX - half;
+  ppu->irisRight = ppu->irisX + half + 1;
+}
 
-    // outside of visible range?
-    if (line >= 225 + ppu->extraBottomCur) {
-      memset(&ppu->renderBuffer[(line - 1) * ppu->renderPitch], 0, sizeof(uint32) * (256 + ppu->extraLeftRight * 2));
-      return;
-    }
-
-    if (ppu->renderFlags & kPpuRenderFlags_NewRenderer) {
-      PpuDrawWholeLine(ppu, line);
-    } else {
-      if (ppu->mode == 7)
-        ppu_calculateMode7Starts(ppu, line);
-      for (int x = 0; x < 256; x++)
-        ppu_handlePixel(ppu, x, line);
-
-      uint8 *dst = ppu->renderBuffer + ((line - 1) * ppu->renderPitch);
-      if (ppu->extraLeftRight != 0) {
-        memset(dst, 0, sizeof(uint32) * ppu->extraLeftRight);
-        memset(dst + sizeof(uint32) * (256 + ppu->extraLeftRight), 0, sizeof(uint32) * ppu->extraLeftRight);
-      }
+// The frame outside the shown space: black, or what the game draws there (outsideFill). The
+// sprites of the line show over what the game draws, so Link does not vanish in a doorway
+// between two rooms. |x| counts from the left of the frame.
+static void PpuFillOutside(Ppu *ppu, int line, uint32 *dst, int x, int n) {
+  if (!ppu->outsideFill) {
+    memset(dst + x, 0, sizeof(uint32) * n);
+    return;
+  }
+  ppu->outsideFill(line, x, n, dst + x);
+  // The iris over the whole frame closes over what the game draws there too.
+  int iris_left = 0, iris_right = kPpuXPixels;
+  if (ppu->irisOn) {
+    iris_left = ppu->irisLeft + PpuViewLeft(ppu), iris_right = ppu->irisRight + PpuViewLeft(ppu);
+    for (int i = x; i < x + n; i++) {
+      if (i < iris_left || i >= iris_right)
+        dst[i] = 0;
     }
   }
+  if (!ppu->lineHasSprites || !(ppu->screenEnabled[0] & 0x10))
+    return;
+  const PpuZbufType *obj = ppu->objBuffer.data + kPpuExtraLeftRight - PpuViewLeft(ppu);
+  static uint8 front[kPpuXPixels];
+  bool have_front = false;
+  for (int i = x; i < x + n; i++) {
+    uint32 v = obj[i] & 0xff;
+    if (v == 0 || i < iris_left || i >= iris_right)
+      continue;
+    if (!have_front) {
+      have_front = true;
+      if (ppu->outsideFront)
+        ppu->outsideFront(line, x, n, front + x);
+      else
+        memset(front + x, 0, n);
+    }
+    // The top two bits of a sprite pixel are its priority (SPRITE_PRIO_TO_PRIO).
+    if ((obj[i] >> 14) == 3 || !front[i]) {
+      uint32 color = ppu->cgram[v];
+      if (ppu->lineHasActors && ppu->seamObjPixelSrc[obj + i - ppu->objBuffer.data] == kPpuActorSrc)
+        color = ppu->actorCgram[v & 0xf];
+      dst[i] = ppu->brightnessMult[color & 0x1f] << 16 | ppu->brightnessMult[(color >> 5) & 0x1f] << 8 |
+               ppu->brightnessMult[(color >> 10) & 0x1f];
+    }
+  }
+}
+
+static void PpuRunLine(Ppu *ppu, int line) {
+  if (ppu->mosaicSize != ppu->lastMosaicModulo) {
+    int mod = ppu->mosaicSize;
+    ppu->lastMosaicModulo = mod;
+    for (int i = 0, j = 0; i < countof(ppu->mosaicModulo); i++) {
+      ppu->mosaicModulo[i] = i - j;
+      j = (j + 1 == mod ? 0 : j + 1);
+    }
+  }
+  if (ppu->irisOn)
+    PpuIrisLine(ppu, line);
+  // evaluate sprites
+  ClearBackdrop(&ppu->objBuffer);
+  if (ppu->seamLayer != 0 || ppu->actorCount != 0)
+    memset(ppu->seamObjPixelSrc, 0, sizeof(ppu->seamObjPixelSrc));
+  ppu->lineHasSprites = !ppu->forcedBlank && ppu_evaluateSprites(ppu, line - 1);
+
+  // outside of visible range?
+  if (line >= 225 + ppu->extraBottomCur) {
+    // Shifted text can be on a line below the shown space: its pixels stay, as the HUD's do.
+    if (PpuTextShifted(ppu) && (ppu->renderFlags & kPpuRenderFlags_NewRenderer)) {
+      ppu->lineHidden = true;
+      PpuDrawWholeLine(ppu, line);
+      ppu->lineHidden = false;
+      return;
+    }
+    PpuFillOutside(ppu, line, (uint32 *)&ppu->renderBuffer[(line - 1) * ppu->renderPitch], 0, 256 + ppu->extraLeftRight * 2);
+    return;
+  }
+
+  if (ppu->renderFlags & kPpuRenderFlags_NewRenderer) {
+    PpuDrawWholeLine(ppu, line);
+  } else {
+    if (ppu->mode == 7)
+      ppu_calculateMode7Starts(ppu, line);
+    for (int x = 0; x < 256; x++)
+      ppu_handlePixel(ppu, x, line);
+
+    uint8 *dst = ppu->renderBuffer + ((line - 1) * ppu->renderPitch);
+    if (ppu->extraLeftRight != 0) {
+      memset(dst, 0, sizeof(uint32) * ppu->extraLeftRight);
+      memset(dst + sizeof(uint32) * (256 + ppu->extraLeftRight), 0, sizeof(uint32) * ppu->extraLeftRight);
+    }
+  }
+}
+
+void ppu_runLine(Ppu *ppu, int line) {
+  if (line != 0)
+    PpuRunLine(ppu, line);
+}
+
+void ppu_runTopLine(Ppu *ppu, int line) {
+  // A line above the shown space is black, but the HUD or shifted text can be on it.
+  ppu->lineHidden = 1 - line > ppu->extraTopCur;
+  if (!(ppu->renderFlags & kPpuRenderFlags_NewRenderer))
+    memset(ppu->renderBuffer + (line - 1) * (int)ppu->renderPitch, 0, sizeof(uint32) * (256 + ppu->extraLeftRight * 2));
+  else if (ppu->lineHidden && !ppu->hudShiftY && !PpuTextShifted(ppu)) {
+    if (ppu->irisOn)
+      PpuIrisLine(ppu, line);
+    if (ppu->outsideFill) {
+      ClearBackdrop(&ppu->objBuffer);
+      if (ppu->actorCount != 0)
+        memset(ppu->seamObjPixelSrc, 0, sizeof(ppu->seamObjPixelSrc));
+      ppu->lineHasSprites = !ppu->forcedBlank && ppu_evaluateSprites(ppu, line - 1);
+    }
+    PpuFillOutside(ppu, line, (uint32 *)(ppu->renderBuffer + (line - 1) * (int)ppu->renderPitch), 0, 256 + ppu->extraLeftRight * 2);
+  } else {
+    PpuRunLine(ppu, line);
+  }
+  ppu->lineHidden = false;
+}
+
+// The line that a mosaic line shows. A zoomed view has lines above the SNES screen (y <= 0).
+static inline int PpuMosaicLine(Ppu *ppu, int y) {
+  if (y >= 0)
+    return ppu->mosaicModulo[y];
+  int s = ppu->mosaicSize;
+  return y - ((y % s) + s) % s;
+}
+
+// Zoom out: the BG3 line to draw for line *y, or false when the layer is empty there. The HUD
+// rows draw higher, and where they were the layer is empty. Outside the SNES screen the layer
+// has only the HUD. (The item menu scrolls the layer: then the HUD stays where the game puts
+// it.) A zoomed frame without the HUD has only the text of the SNES screen on BG3. With
+// |shift| the text shift moves those lines, and *text is set for a line of them.
+static bool PpuZoomBg3Line(Ppu *ppu, const BgLayer *bglayer, bool shift, int *y, bool *text) {
+  // The text shift does not move the HUD rows, also where the HUD has no shift of its own
+  // (a view that starts at the first line of the SNES screen).
+  bool hud = (ppu->hudShiftY || shift) && ppu->hudRowEnd && bglayer->tilemapAdr == ppu->hudTilemapAdr;
+  int first = ppu->hudRowFirst * 8, end = ppu->hudRowEnd * 8, from = *y + ppu->hudShiftY;
+  bool still = bglayer->vScroll == 0;
+  if (hud && still && from >= first && from < end) {
+    *y = from;
+    ppu->lineHasHud = true;
+    return true;
+  }
+  if (!hud && !ppu->objPosOn)
+    return true;
+  int line = *y - (shift ? ppu->textShiftY : 0);
+  if ((hud && still && line >= first && line < end) || line < 1 || line > 224)
+    return false;
+  *y = line;
+  *text = shift;
+  return true;
 }
 
 typedef struct PpuWindows {
@@ -219,20 +381,26 @@ static void PpuWindows_Calc(PpuWindows *win, Ppu *ppu, uint layer) {
   win->edges[1] = window_right;
   uint i, j;
   int t;
-  bool w1_ena = (winflags & kWindow1Enabled) && ppu->window1left <= ppu->window1right;
+  // The window spans on the screen, [left, right). windowShift can move them past the edges.
+  // The iris over the whole frame takes the place of window 1.
+  int w1l = IntMax(ppu->irisOn ? ppu->irisLeft : ppu->window1left + ppu->windowShift, win->edges[0]);
+  int w1r = IntMin(ppu->irisOn ? ppu->irisRight : ppu->window1right + 1 + ppu->windowShift, window_right);
+  int w2l = IntMax(ppu->window2left + ppu->windowShift, win->edges[0]);
+  int w2r = IntMin(ppu->window2right + 1 + ppu->windowShift, window_right);
+  bool w1_ena = (winflags & kWindow1Enabled) && w1l < w1r;
   if (w1_ena) {
-    if (ppu->window1left > win->edges[0]) {
-      win->edges[nr] = ppu->window1left;
+    if (w1l > win->edges[0]) {
+      win->edges[nr] = w1l;
       win->edges[++nr] = window_right;
     }
-    if (ppu->window1right + 1 < window_right) {
-      win->edges[nr] = ppu->window1right + 1;
+    if (w1r < window_right) {
+      win->edges[nr] = w1r;
       win->edges[++nr] = window_right;
     }
   }
-  bool w2_ena = (winflags & kWindow2Enabled) && ppu->window2left <= ppu->window2right;
+  bool w2_ena = (winflags & kWindow2Enabled) && w2l < w2r;
   if (w2_ena) {
-    for (i = 0; i <= nr && (t = ppu->window2left) != win->edges[i]; i++) {
+    for (i = 0; i <= nr && (t = w2l) != win->edges[i]; i++) {
       if (t < win->edges[i]) {
         for (j = nr++; j >= i; j--)
           win->edges[j + 1] = win->edges[j];
@@ -240,7 +408,7 @@ static void PpuWindows_Calc(PpuWindows *win, Ppu *ppu, uint layer) {
         break;
       }
     }
-    for (; i <= nr && (t = ppu->window2right + 1) != win->edges[i]; i++) {
+    for (; i <= nr && (t = w2r) != win->edges[i]; i++) {
       if (t < win->edges[i]) {
         for (j = nr++; j >= i; j--)
           win->edges[j + 1] = win->edges[j];
@@ -253,20 +421,77 @@ static void PpuWindows_Calc(PpuWindows *win, Ppu *ppu, uint layer) {
   // get a bitmap of how regions map to windows
   uint8 w1_bits = 0, w2_bits = 0;
   if (w1_ena) {
-    for (i = 0; win->edges[i] != ppu->window1left; i++);
-    for (j = i; win->edges[j] != ppu->window1right + 1; j++);
+    for (i = 0; win->edges[i] != w1l; i++);
+    for (j = i; win->edges[j] != w1r; j++);
     w1_bits = ((1 << (j - i)) - 1) << i;
   }
   if ((winflags & (kWindow1Enabled | kWindow1Inversed)) == (kWindow1Enabled | kWindow1Inversed))
     w1_bits = ~w1_bits;
   if (w2_ena) {
-    for (i = 0; win->edges[i] != ppu->window2left; i++);
-    for (j = i; win->edges[j] != ppu->window2right + 1; j++);
+    for (i = 0; win->edges[i] != w2l; i++);
+    for (j = i; win->edges[j] != w2r; j++);
     w2_bits = ((1 << (j - i)) - 1) << i;
   }
   if ((winflags & (kWindow2Enabled | kWindow2Inversed)) == (kWindow2Enabled | kWindow2Inversed))
     w2_bits = ~w2_bits;
   win->bits = w1_bits | w2_bits;
+}
+
+// Whether a window cuts the layer. The game over screens keep BG3 in TMW with no window on
+// it: then the HUD still goes to the corners.
+static inline bool PpuLayerHasWindow(Ppu *ppu, bool sub, uint layer) {
+  return IS_SCREEN_WINDOWED(ppu, sub, layer) &&
+         (GET_WINDOW_FLAGS(ppu, layer) & (kWindow1Enabled | kWindow2Enabled)) != 0;
+}
+
+// Whether the only window on the layer is the iris over the whole frame: the layer shows
+// inside window 1. Its span is in frame pixels, so it can cut the HUD in the corners.
+static inline bool PpuIrisAlone(Ppu *ppu, uint layer) {
+  return ppu->irisOn && (GET_WINDOW_FLAGS(ppu, layer) & 0xf) == (kWindow1Enabled | kWindow1Inversed);
+}
+
+// HUD in the corners: on a HUD row of BG3, set up the spans so the left part of the row starts
+// at the left edge of the side space and the right part ends at the right edge. |y| includes
+// the vertical scroll. With |iris| the iris over the whole frame cuts both parts. Returns
+// false when the line has no HUD row.
+static bool PpuHudCornerSpans(Ppu *ppu, BgLayer *bglayer, uint y, PpuWindows *win, int16 *xshift, bool iris) {
+  uint row = (y >> 3) & 0x1f;
+  if (bglayer->tilemapAdr != ppu->hudTilemapAdr || bglayer->hScroll != 0 ||
+      ((y & 0x100) && bglayer->tilemapHigher) || row < ppu->hudRowFirst || row >= ppu->hudRowEnd)
+    return false;
+  int el = PpuViewLeft(ppu) - ppu->hudCutLeft, er = PpuViewRight(ppu) - ppu->hudCutRight, s = ppu->hudSplitCol * 8;
+  win->edges[0] = -el;
+  win->edges[1] = s - el;
+  win->edges[2] = s + er;
+  win->edges[3] = 256 + er;
+  win->nr = 3;
+  win->bits = 2;  // nothing between the two parts
+  xshift[0] = el;
+  xshift[2] = -er;
+  for (int i = 0; iris && i < 4; i += 2) {
+    int left = IntMax(win->edges[i], ppu->irisLeft), right = IntMin(win->edges[i + 1], ppu->irisRight);
+    if (left < right)
+      win->edges[i] = left, win->edges[i + 1] = right;
+    else
+      win->bits |= 1 << i;
+  }
+  return true;
+}
+
+// Zoom out: the span of a BG3 text line that the text shift moves. It shows also outside the
+// shown space, as the HUD does. Returns false when none of it is in the frame.
+static bool PpuTextSpan(Ppu *ppu, PpuWindows *win, int16 *xshift) {
+  int left = IntMax(ppu->textShiftX, -PpuViewLeft(ppu));
+  int right = IntMin(256 + ppu->textShiftX, 256 + PpuViewRight(ppu));
+  if (left >= right)
+    return false;
+  win->edges[0] = left;
+  win->edges[1] = right;
+  win->nr = 1;
+  win->bits = 0;
+  xshift[0] = -ppu->textShiftX;
+  ppu->lineHasHud = true;
+  return true;
 }
 
 // Draw a whole line of a 4bpp background layer into bgBuffers
@@ -382,7 +607,17 @@ static void PpuDrawBackground_2bpp(Ppu *ppu, uint y, bool sub, uint layer, PpuZb
   PpuWindows win;
   IS_SCREEN_WINDOWED(ppu, sub, layer) ? PpuWindows_Calc(&win, ppu, layer) : PpuWindows_Clear(&win, ppu, layer);
   BgLayer *bglayer = &ppu->bgLayer[layer];
-  y += bglayer->vScroll;
+  int line = (int)y;
+  bool has_window = PpuLayerHasWindow(ppu, sub, layer), text = false;
+  if (!PpuZoomBg3Line(ppu, bglayer, PpuTextShifted(ppu) && !has_window, &line, &text))
+    return;
+  y = line + bglayer->vScroll;
+  int16 xshift[5] = { 0 };
+  bool iris = has_window && PpuIrisAlone(ppu, layer);
+  if (ppu->hudSplitCol && (!has_window || iris) && PpuHudCornerSpans(ppu, bglayer, y, &win, xshift, iris))
+    ppu->lineHasHud = true;
+  else if (text && !PpuTextSpan(ppu, &win, xshift))
+    return;
   int sc_offs = bglayer->tilemapAdr + (((y >> 3) & 0x1f) << 5);
   if ((y & 0x100) && bglayer->tilemapHigher)
     sc_offs += bglayer->tilemapWider ? 0x800 : 0x400;
@@ -397,7 +632,7 @@ static void PpuDrawBackground_2bpp(Ppu *ppu, uint y, bool sub, uint layer, PpuZb
   for (size_t windex = 0; windex < win.nr; windex++) {
     if (win.bits & (1 << windex))
       continue;  // layer is disabled for this window part
-    uint x = win.edges[windex] + bglayer->hScroll;
+    uint x = win.edges[windex] + bglayer->hScroll + xshift[windex];
     uint w = win.edges[windex + 1] - win.edges[windex];
     PpuZbufType *dstz = ppu->bgBuffers[sub].data + win.edges[windex] + kPpuExtraLeftRight;
     const uint16 *tp = tps[x >> 8 & 1] + ((x >> 3) & 0x1f);
@@ -479,7 +714,7 @@ static void PpuDrawBackground_4bpp_mosaic(Ppu *ppu, uint y, bool sub, uint layer
   PpuWindows win;
   IS_SCREEN_WINDOWED(ppu, sub, layer) ? PpuWindows_Calc(&win, ppu, layer) : PpuWindows_Clear(&win, ppu, layer);
   BgLayer *bglayer = &ppu->bgLayer[layer];
-  y = ppu->mosaicModulo[y] + bglayer->vScroll;
+  y = PpuMosaicLine(ppu, (int)y) + bglayer->vScroll;
   int sc_offs = bglayer->tilemapAdr + (((y >> 3) & 0x1f) << 5);
   if ((y & 0x100) && bglayer->tilemapHigher)
     sc_offs += bglayer->tilemapWider ? 0x800 : 0x400;
@@ -527,6 +762,138 @@ static void PpuDrawBackground_4bpp_mosaic(Ppu *ppu, uint y, bool sub, uint layer
 #undef GET_PIXEL_HFLIP
 }
 
+// Seamless overworld: draw a whole line of a 4bpp layer from the tile grid that the game set up
+// (see seamLayer in ppu.h). Tiles of other areas use their own character data, and seamPixelSrc
+// keeps their source for the color lookup. Mosaic works as in PpuDrawBackground_4bpp_mosaic.
+static void PpuDrawBackground_Seam(Ppu *ppu, uint y, bool sub, uint layer, PpuZbufType zhi, PpuZbufType zlo) {
+  if (!IS_SCREEN_ENABLED(ppu, sub, layer))
+    return;  // layer is completely hidden
+  BgLayer *bglayer = &ppu->bgLayer[layer];
+  bool mosaic = IS_MOSAIC_ENABLED(ppu, layer) != 0;
+  if (((ppu->seamScrollX ^ bglayer->hScroll) & 0x3ff) || ((ppu->seamScrollY ^ bglayer->vScroll) & 0x3ff)) {
+    // The scroll changed after the game set up the grid: draw the tilemap.
+    if (mosaic)
+      PpuDrawBackground_4bpp_mosaic(ppu, y, sub, layer, zhi, zlo);
+    else
+      PpuDrawBackground_4bpp(ppu, y, sub, layer, zhi, zlo);
+    return;
+  }
+  PpuWindows win;
+  IS_SCREEN_WINDOWED(ppu, sub, layer) ? PpuWindows_Calc(&win, ppu, layer) : PpuWindows_Clear(&win, ppu, layer);
+  int ly = mosaic ? PpuMosaicLine(ppu, (int)y) : (int)y;
+  uint by = ly + bglayer->vScroll;
+  int wy = ly + ppu->seamScrollY;
+  int grow = (wy >> 3) - ppu->seamTileY;
+  bool row_ok = (unsigned)grow < kPpuSeamRows;
+  int sc_offs = bglayer->tilemapAdr + (((by >> 3) & 0x1f) << 5);
+  if ((by & 0x100) && bglayer->tilemapHigher)
+    sc_offs += bglayer->tilemapWider ? 0x800 : 0x400;
+  int fine_y = wy & 7, msize = ppu->mosaicSize;
+  uint8 *pixel_src = ppu->seamPixelSrc[sub] + kPpuExtraLeftRight;
+  PpuZbufType *dst = ppu->bgBuffers[sub].data + kPpuExtraLeftRight;
+  for (size_t windex = 0; windex < win.nr; windex++) {
+    if (win.bits & (1 << windex))
+      continue;  // layer is disabled for this window part
+    int x0 = win.edges[windex], x1 = win.edges[windex + 1];
+    int cur_tx = INT32_MIN;
+    uint32 tile = 0, bits = 0, src = 0;
+    PpuZbufType z = 0;
+    for (int x = x0; x < x1; x++) {
+      int sx = x;
+      if (mosaic) {
+        int bs = x - ((x % msize) + msize) % msize;
+        sx = bs > x0 ? bs : x0;
+      }
+      int wx = sx + ppu->seamScrollX, tx = wx >> 3;
+      if (tx != cur_tx) {
+        cur_tx = tx;
+        int gcol = tx - ppu->seamTileX;
+        src = kPpuSeamNative;
+        if (row_ok && (unsigned)gcol < kPpuSeamCols) {
+          tile = ppu->seamTiles[grow][gcol];
+          src = ppu->seamTileSrc[grow][gcol];
+        }
+        if (src == kPpuSeamNative) {
+          uint bx = sx + bglayer->hScroll;
+          tile = ppu->vram[(sc_offs + ((bx & 0x100) && bglayer->tilemapWider ? 0x400 : 0) + ((bx >> 3) & 0x1f)) & 0x7fff];
+          src = 0;
+        }
+        int ta = (bglayer->tileAdr + (tile & 0x3ff) * 16 + ((tile & 0x8000) ? 7 - fine_y : fine_y)) & 0x7fff;
+        const PpuSeamSource *s = (src != 0 && src <= kPpuSeamSources) ? ppu->seamSource[src - 1] : NULL;
+        if (s == NULL)
+          src = 0;
+        if (s && ta >= ppu->seamChrFirst && ta + 8 < ppu->seamChrEnd)
+          bits = s->chr[ta - ppu->seamChrFirst] | s->chr[ta + 8 - ppu->seamChrFirst] << 16;
+        else
+          bits = ppu->vram[ta] | ppu->vram[(ta + 8) & 0x7fff] << 16;
+        z = ((tile & 0x2000) ? zhi : zlo) + ((tile & 0x1c00) >> 6);
+      }
+      int b = (tile & 0x4000) ? (wx & 7) : 7 - (wx & 7);
+      uint32 pixel = (bits >> b) & 1 | (bits >> (b + 7)) & 2 | (bits >> (b + 14)) & 4 | (bits >> (b + 21)) & 8;
+      pixel_src[x] = src;
+      if (pixel && z > dst[x])
+        dst[x] = z + pixel;
+    }
+  }
+}
+
+// Seamless overworld: the backdrop pixels of the line with source seamSkySrc take the BG1 pixel
+// at the sky scroll. They stay backdrop pixels, so PpuSeamPixelColor gives the source's colors.
+// With seamSkyHere the subscreen draws the sky, and the backdrop pixels of the sources not in
+// seamSkyKeep leave the backdrop (see ppu.h).
+static void PpuDrawSeamSky(Ppu *ppu, uint y) {
+  const PpuSeamSource *s = ppu->seamSkySrc ? ppu->seamSource[ppu->seamSkySrc - 1] : NULL;
+  const BgLayer *bglayer = &ppu->bgLayer[0];
+  uint by = y + ppu->seamSkyScrollY;
+  int sc_offs = bglayer->tilemapAdr + (((by >> 3) & 0x1f) << 5);
+  if ((by & 0x100) && bglayer->tilemapHigher)
+    sc_offs += bglayer->tilemapWider ? 0x800 : 0x400;
+  PpuZbufType *dst = ppu->bgBuffers[0].data;
+  const uint8 *pixel_src = ppu->seamPixelSrc[0];
+  for (int i = 0; i < kPpuXPixels; i++) {
+    if (dst[i] != 0x500 || pixel_src[i] == 0)
+      continue;
+    if (ppu->seamSkyHere) {
+      if (!(ppu->seamSkyKeep >> (pixel_src[i] - 1) & 1))
+        dst[i] = 0x100;
+      continue;
+    }
+    if (pixel_src[i] != ppu->seamSkySrc)
+      continue;
+    uint bx = i - kPpuExtraLeftRight + ppu->seamSkyScrollX;
+    uint32 tile = ppu->vram[(sc_offs + ((bx & 0x100) && bglayer->tilemapWider ? 0x400 : 0) + ((bx >> 3) & 0x1f)) & 0x7fff];
+    int ta = (bglayer->tileAdr + (tile & 0x3ff) * 16 + ((tile & 0x8000) ? 7 - (by & 7) : by & 7)) & 0x7fff;
+    uint32 bits;
+    if (ta >= ppu->seamChrFirst && ta + 8 < ppu->seamChrEnd)
+      bits = s->chr[ta - ppu->seamChrFirst] | s->chr[ta + 8 - ppu->seamChrFirst] << 16;
+    else
+      bits = ppu->vram[ta] | ppu->vram[(ta + 8) & 0x7fff] << 16;
+    int b = (tile & 0x4000) ? (bx & 7) : 7 - (bx & 7);
+    uint32 pixel = (bits >> b) & 1 | (bits >> (b + 7)) & 2 | (bits >> (b + 14)) & 4 | (bits >> (b + 21)) & 8;
+    if (pixel)
+      dst[i] = 0x500 + ((tile & 0x1c00) >> 6) + pixel;
+  }
+}
+
+// Seamless overworld: the color of a pixel of the line, from the area that drew it. An
+// actor's pixel has the actors' colors.
+static inline uint32 PpuSeamPixelColor(Ppu *ppu, uint sub, uint32 i) {
+  PpuZbufType pixel = ppu->bgBuffers[sub].data[i];
+  uint8 layer = (pixel >> 8) & 0xf;
+  if (layer == 4 || layer == 6) {  // a sprite pixel (palettes 4-7 or 0-3)
+    uint8 src = ppu->seamObjPixelSrc[i];
+    if (src == kPpuActorSrc)
+      return ppu->actorCgram[pixel & 0xf];
+    if (src != 0)
+      return ppu->seamSource[src - 1]->objCgram[pixel & 0x7f];
+  } else if (ppu->seamLayer != 0 && ppu->mode == 1) {
+    uint8 src = ppu->seamPixelSrc[sub][i];
+    if (src != 0 && src <= kPpuSeamSources && (layer == ppu->seamLayer - 1 || layer == 5))
+      return ppu->seamSource[src - 1]->cgram[pixel & 0x7f];
+  }
+  return ppu->cgram[pixel & 0xff];
+}
+
 // Draw a whole line of a 2bpp background layer into bgBuffers, with mosaic applied
 static void PpuDrawBackground_2bpp_mosaic(Ppu *ppu, int y, bool sub, uint layer, PpuZbufType zhi, PpuZbufType zlo) {
 #define GET_PIXEL() pixel = (bits) & 1 | (bits >> 7) & 2
@@ -538,7 +905,17 @@ static void PpuDrawBackground_2bpp_mosaic(Ppu *ppu, int y, bool sub, uint layer,
   PpuWindows win;
   IS_SCREEN_WINDOWED(ppu, sub, layer) ? PpuWindows_Calc(&win, ppu, layer) : PpuWindows_Clear(&win, ppu, layer);
   BgLayer *bglayer = &ppu->bgLayer[layer];
-  y = ppu->mosaicModulo[y] + bglayer->vScroll;
+  bool has_window = PpuLayerHasWindow(ppu, sub, layer), text = false;
+  if (!PpuZoomBg3Line(ppu, bglayer, PpuTextShifted(ppu) && !has_window, &y, &text))
+    return;
+  y = PpuMosaicLine(ppu, y) + bglayer->vScroll;
+  // On HUD rows, the mosaic blocks follow the tilemap, so they look as in the middle.
+  int16 xshift[5] = { 0 };
+  bool iris = has_window && PpuIrisAlone(ppu, layer);
+  if (ppu->hudSplitCol && (!has_window || iris) && PpuHudCornerSpans(ppu, bglayer, y, &win, xshift, iris))
+    ppu->lineHasHud = true;
+  else if (text && !PpuTextSpan(ppu, &win, xshift))
+    return;
   int sc_offs = bglayer->tilemapAdr + (((y >> 3) & 0x1f) << 5);
   if ((y & 0x100) && bglayer->tilemapHigher)
     sc_offs += bglayer->tilemapWider ? 0x800 : 0x400;
@@ -555,6 +932,7 @@ static void PpuDrawBackground_2bpp_mosaic(Ppu *ppu, int y, bool sub, uint layer,
     int sx = win.edges[windex];
     PpuZbufType *dstz = ppu->bgBuffers[sub].data + sx + kPpuExtraLeftRight;
     PpuZbufType *dstz_end = ppu->bgBuffers[sub].data + win.edges[windex + 1] + kPpuExtraLeftRight;
+    sx += xshift[windex];
     uint x = sx + bglayer->hScroll;
     const uint16 *tp = tps[x >> 8 & 1] + ((x >> 3) & 0x1f);
     const uint16 *tp_last = tps[x >> 8 & 1] + 31, *tp_next = tps[(x >> 8 & 1) ^ 1];
@@ -692,10 +1070,11 @@ void PpuSetMode7PerspectiveCorrection(Ppu *ppu, int low, int high) {
   ppu->mode7PerspectiveHigh = 1.0f / high;
 }
 
-void PpuSetExtraSideSpace(Ppu *ppu, int left, int right, int bottom) {
-  ppu->extraLeftCur = UintMin(left, ppu->extraLeftRight);
-  ppu->extraRightCur = UintMin(right, ppu->extraLeftRight);
-  ppu->extraBottomCur = UintMin(bottom, 16);
+void PpuSetExtraSideSpace(Ppu *ppu, int left, int right, int top, int bottom) {
+  ppu->extraLeftCur = UintMin(left, PpuViewLeft(ppu));
+  ppu->extraRightCur = UintMin(right, PpuViewRight(ppu));
+  ppu->extraTopCur = UintMin(top, ppu->extraTop);
+  ppu->extraBottomCur = UintMin(bottom, ppu->extraBottomMax);
 }
 
 static FORCEINLINE float FloatInterpolate(float x, float xmin, float xmax, float ymin, float ymax) {
@@ -797,6 +1176,48 @@ static void PpuDrawMode7Upsampled(Ppu *ppu, uint y) {
 #undef DRAW_PIXEL
 }
 
+// The CGRAM index of a 4bpp layer's pixel at the place (x, y) of the screen, or 0 where the
+// layer is transparent. It reads the tilemap and the tile as PpuDrawBackground_4bpp does.
+static uint8 PpuBgPixel_4bpp(Ppu *ppu, uint layer, uint x, uint y) {
+  BgLayer *bglayer = &ppu->bgLayer[layer];
+  x += bglayer->hScroll, y += bglayer->vScroll;
+  int sc_offs = bglayer->tilemapAdr + (((y >> 3) & 0x1f) << 5) + ((x >> 3) & 0x1f);
+  if ((y & 0x100) && bglayer->tilemapHigher)
+    sc_offs += bglayer->tilemapWider ? 0x800 : 0x400;
+  if ((x & 0x100) && bglayer->tilemapWider)
+    sc_offs += 0x400;
+  uint tile = ppu->vram[sc_offs & 0x7fff];
+  int line = (tile & 0x8000) ? 7 - (y & 7) : y & 7;
+  const uint16 *addr = &ppu->vram[(bglayer->tileAdr + line + (tile & 0x3ff) * 16) & 0x7fff];
+  uint32 bits = addr[0] | addr[8] << 16;
+  int i = (tile & 0x4000) ? x & 7 : 7 - (x & 7);
+  int pixel = (bits >> i) & 1 | (bits >> (7 + i)) & 2 | (bits >> (14 + i)) & 4 | (bits >> (21 + i)) & 8;
+  return pixel ? (tile & 0x1c00) >> 6 | pixel : 0;
+}
+
+// The side art (see sideArt in ppu.h): pixels of BG2 with priority 0, left and right of the
+// SNES screen. BG2's windows do not cut it.
+static void PpuDrawSideArt(Ppu *ppu, uint y, bool sub) {
+  uint row = y - kPpuSideArtLine;
+  if (row >= kPpuSideArtRows || !IS_SCREEN_ENABLED(ppu, sub, 1))
+    return;
+  // Pixel 0 of a row is at x = -kPpuSideArtCols, pixel kPpuSideArtCols at x = 256.
+  int first = kPpuSideArtCols - IntMin(ppu->extraLeftCur, kPpuSideArtCols);
+  int end = kPpuSideArtCols + IntMin(ppu->extraRightCur, kPpuSideArtCols);
+  const PpuSideRun *run = ppu->sideArt + ppu->sideArtRows[row];
+  for (int i = 0; i < end; run++) {
+    for (int k = 0; k < run->count && i < end; k++, i++) {
+      if (i < first)
+        continue;
+      uint8 c = run->row ? PpuBgPixel_4bpp(ppu, 1, run->a + k, kPpuSideArtLine + run->row - 1) : run->a;
+      int x = i < kPpuSideArtCols ? i - kPpuSideArtCols : i - kPpuSideArtCols + 256;
+      PpuZbufType *d = &ppu->bgBuffers[sub].data[x + kPpuExtraLeftRight];
+      if (c && *d < 0x7100)
+        *d = 0x7100 + c;
+    }
+  }
+}
+
 static void PpuDrawBackgrounds(Ppu *ppu, int y, bool sub) {
 // Top 4 bits contain the prio level, and bottom 4 bits the layer type.
 // SPRITE_PRIO_TO_PRIO can be used to convert from obj prio to this prio.
@@ -822,10 +1243,14 @@ static void PpuDrawBackgrounds(Ppu *ppu, int y, bool sub) {
     else
       PpuDrawBackground_4bpp(ppu, y, sub, 0, 0xc000, 0x8000);
 
-    if (IS_MOSAIC_ENABLED(ppu, 1))
+    if (ppu->seamLayer == 2)
+      PpuDrawBackground_Seam(ppu, y, sub, 1, 0xb100, 0x7100);
+    else if (IS_MOSAIC_ENABLED(ppu, 1))
       PpuDrawBackground_4bpp_mosaic(ppu, y, sub, 1, 0xb100, 0x7100);
     else
       PpuDrawBackground_4bpp(ppu, y, sub, 1, 0xb100, 0x7100);
+    if (ppu->sideArt)
+      PpuDrawSideArt(ppu, y, sub);
 
     if (IS_MOSAIC_ENABLED(ppu, 2))
       PpuDrawBackground_2bpp_mosaic(ppu, y, sub, 2, 0xf200, 0x1200);
@@ -841,7 +1266,7 @@ static void PpuDrawBackgrounds(Ppu *ppu, int y, bool sub) {
 
 static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
   if (ppu->forcedBlank) {
-    uint8 *dst = &ppu->renderBuffer[(y - 1) * ppu->renderPitch];
+    uint8 *dst = &ppu->renderBuffer[(int)(y - 1) * (int)ppu->renderPitch];
     size_t n = sizeof(uint32) * (256 + ppu->extraLeftRight * 2);
     memset(dst, 0, n);
     return;
@@ -856,7 +1281,20 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
   ClearBackdrop(&ppu->bgBuffers[0]);
 
   // Render main screen
+  ppu->lineHasHud = false;
+  bool seam = ppu->seamLayer != 0 && ppu->mode == 1;
+  if (seam)
+    memset(ppu->seamPixelSrc, 0, sizeof(ppu->seamPixelSrc));
   PpuDrawBackgrounds(ppu, y, false);
+  // A line with an actor also takes its colors from PpuSeamPixelColor.
+  bool own_colors = seam || ppu->lineHasActors;
+  if (seam && (ppu->seamSkySrc != 0 || ppu->seamSkyHere))
+    PpuDrawSeamSky(ppu, y);
+
+  // A HUD in the corners shows also where the game hides the side space.
+  int extra_left_cur = ppu->extraLeftCur, extra_right_cur = ppu->extraRightCur;
+  if (ppu->lineHasHud)
+    ppu->extraLeftCur = PpuViewLeft(ppu), ppu->extraRightCur = PpuViewRight(ppu);
 
   // The 6:th bit is automatically zero, math is never applied to the first half of the sprites.
   uint32 math_enabled = ppu->mathEnabled;
@@ -881,9 +1319,9 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
   uint32 cw_clip_math = ((cwin.bits & kCwBitsMod[ppu->clipMode]) ^ kCwBitsMod[ppu->clipMode + 4]) |
                         ((cwin.bits & kCwBitsMod[ppu->preventMathMode]) ^ kCwBitsMod[ppu->preventMathMode + 4]) << 8;
 
-  uint32 *dst = (uint32*)&ppu->renderBuffer[(y - 1) * ppu->renderPitch], *dst_org = dst;
+  uint32 *dst = (uint32*)&ppu->renderBuffer[(int)(y - 1) * (int)ppu->renderPitch], *dst_org = dst;
   
-  dst += (ppu->extraLeftRight - ppu->extraLeftCur);
+  dst += PpuViewLeft(ppu) - ppu->extraLeftCur;
 
   uint32 windex = 0;
   do {
@@ -896,7 +1334,7 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
       // Math is disabled (or has no effect), so can avoid the per-pixel maths check
       uint32 i = left;
       do {
-        uint32 color = ppu->cgram[ppu->bgBuffers[0].data[i] & 0xff];
+        uint32 color = own_colors ? PpuSeamPixelColor(ppu, 0, i) : ppu->cgram[ppu->bgBuffers[0].data[i] & 0xff];
         dst[0] = ppu->brightnessMult[color & clip_color_mask] << 16 |
                  ppu->brightnessMult[(color >> 5) & clip_color_mask] << 8 |
                  ppu->brightnessMult[(color >> 10) & clip_color_mask];
@@ -908,7 +1346,7 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
       // Need to check for each pixel whether to use math or not based on the main screen layer.
       uint32 i = left;
       do {
-        uint32 color = ppu->cgram[ppu->bgBuffers[0].data[i] & 0xff], color2;
+        uint32 color = own_colors ? PpuSeamPixelColor(ppu, 0, i) : ppu->cgram[ppu->bgBuffers[0].data[i] & 0xff], color2;
         uint8 main_layer = (ppu->bgBuffers[0].data[i] >> 8) & 0xf;
         uint32 r = color & clip_color_mask;
         uint32 g = (color >> 5) & clip_color_mask;
@@ -917,7 +1355,7 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
         if (math_enabled_cur & (1 << main_layer)) {
           if (math_enabled_cur & 0x100) {  // addSubscreen ?
             if ((ppu->bgBuffers[1].data[i] & 0xff) != 0)
-              color2 = ppu->cgram[ppu->bgBuffers[1].data[i] & 0xff], color_map = half_color_map;
+              color2 = own_colors ? PpuSeamPixelColor(ppu, 1, i) : ppu->cgram[ppu->bgBuffers[1].data[i] & 0xff], color_map = half_color_map;
             else  // Don't halve if ppu->addSubscreen && backdrop
               color2 = fixed_color;
           } else {
@@ -939,12 +1377,31 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
     }
   } while (cw_clip_math >>= 1, ++windex < cwin.nr);
 
+  if (ppu->lineHasHud) {
+    // Clear the hidden side space, but keep the HUD (BG3) pixels.
+    ppu->extraLeftCur = extra_left_cur, ppu->extraRightCur = extra_right_cur;
+    int el = PpuViewLeft(ppu), er = PpuViewRight(ppu), w = 256 + el + er;
+    const PpuZbufType *main_buf = ppu->bgBuffers[0].data + kPpuExtraLeftRight - el;
+    static uint32 outside[kPpuXPixels];
+    PpuFillOutside(ppu, y, outside, 0, w);
+    for (int i = 0; i < w; i++) {
+      if ((ppu->lineHidden || i < el - extra_left_cur || i >= w - (er - extra_right_cur)) &&
+          ((main_buf[i] >> 8) & 0xf) != 2)
+        dst_org[i] = outside[i];
+    }
+    return;
+  }
+  if (ppu->lineHidden) {
+    PpuFillOutside(ppu, y, dst_org, 0, 256 + ppu->extraLeftRight * 2);
+    return;
+  }
+
   // Clear out stuff on the sides.
-  if (ppu->extraLeftRight - ppu->extraLeftCur != 0)
-    memset(dst_org, 0, sizeof(uint32) * (ppu->extraLeftRight - ppu->extraLeftCur));
-  if (ppu->extraLeftRight - ppu->extraRightCur != 0)
-    memset(dst_org + (256 + ppu->extraLeftRight * 2 - (ppu->extraLeftRight - ppu->extraRightCur)), 0,
-        sizeof(uint32) * (ppu->extraLeftRight - ppu->extraRightCur));
+  int hide_left = PpuViewLeft(ppu) - ppu->extraLeftCur, hide_right = PpuViewRight(ppu) - ppu->extraRightCur;
+  if (hide_left != 0)
+    PpuFillOutside(ppu, y, dst_org, 0, hide_left);
+  if (hide_right != 0)
+    PpuFillOutside(ppu, y, dst_org, 256 + ppu->extraLeftRight * 2 - hide_right, hide_right);
 }
 
 static void ppu_handlePixel(Ppu* ppu, int x, int y) {
@@ -1221,6 +1678,7 @@ static bool ppu_getWindowState(Ppu* ppu, int layer, int x) {
   if (!(winflags & kWindow1Enabled) && !(winflags & kWindow2Enabled)) {
     return false;
   }
+  x -= ppu->windowShift;
   if ((winflags & kWindow1Enabled) && !(winflags & kWindow2Enabled)) {
     bool test = x >= ppu->window1left && x <= ppu->window1right;
     return (winflags & kWindow1Inversed) ? !test : test;
@@ -1236,34 +1694,115 @@ static bool ppu_getWindowState(Ppu* ppu, int layer, int x) {
   return test1 || test2;
 }
 
-static bool ppu_evaluateSprites(Ppu* ppu, int line) {
+// The value of |v| plus a multiple of |period| that is nearest to |ref|.
+static int PpuNearest(int v, int ref, int period) {
+  int d = (v - ref) % period;
+  if (d < -period / 2)
+    d += period;
+  else if (d >= period / 2)
+    d -= period;
+  return ref + d;
+}
+
+// Zoom out: the screen position of OAM entry |i| with the OAM bytes |y8| and |x9|. Returns false
+// when the entry is hidden.
+static bool PpuObjPosition(Ppu *ppu, int i, int y8, int x9, int *x, int *y) {
+  int mode = ppu->objPosMode[i];
+  if (mode == 1) {
+    *x = ppu->objPosX[i], *y = ppu->objPosY[i];
+    return true;
+  }
+  if (y8 == 0xf0)
+    return false;
+  if (mode == 2) {
+    *x = PpuNearest(x9, ppu->objPosX[i], 512);
+    *y = PpuNearest(y8, ppu->objPosY[i], 256);
+  } else {
+    *x = x9 - (x9 >= 256 + PpuViewRight(ppu)) * 512;
+    *y = y8 > 0xf0 ? y8 - 256 : y8;
+    if (mode == 3)
+      *x += ppu->textShiftX, *y += ppu->textShiftY;
+  }
+  return true;
+}
+
+// The pixels of the actors on the line: those in front of the sprites (before the sprites
+// draw, since the first pixel in the buffer stays) or those behind them (after).
+static bool PpuDrawActors(Ppu *ppu, int line, bool front) {
+  int view_left = PpuViewLeft(ppu), view_right = PpuViewRight(ppu);
+  bool drew = false;
+  for (int k = 0; k < ppu->actorCount; k++) {
+    const PpuActor *a = &ppu->actors[k];
+    int row = line - a->y;
+    if (a->front != front || row < 0 || row >= a->h)
+      continue;
+    const uint8 *src = a->pixels + row * a->w;
+    PpuZbufType z = 0xf0 + (SPRITE_PRIO_TO_PRIO(a->prio & 3, false) << 8);
+    int x_end = IntMin(a->x + a->w, 256 + view_right);
+    for (int x = IntMax(a->x, -view_left); x < x_end; x++) {
+      int col = x - a->x;
+      uint8 pixel = src[a->hflip ? a->w - 1 - col : col] & 0xf;
+      PpuZbufType *dst = &ppu->objBuffer.data[x + kPpuExtraLeftRight];
+      if (pixel != 0 && (dst[0] & 0xff) == 0) {
+        dst[0] = z + pixel;
+        ppu->seamObjPixelSrc[x + kPpuExtraLeftRight] = kPpuActorSrc;
+        drew = true;
+      }
+    }
+  }
+  return drew;
+}
+
+static bool PpuEvaluateOam(Ppu *ppu, int line);
+
+static bool ppu_evaluateSprites(Ppu *ppu, int line) {
+  ppu->lineHasActors = false;
+  if (ppu->actorCount == 0 || !(ppu->renderFlags & kPpuRenderFlags_NewRenderer))
+    return PpuEvaluateOam(ppu, line);
+  bool front = PpuDrawActors(ppu, line, true);
+  bool sprites = PpuEvaluateOam(ppu, line);
+  bool back = PpuDrawActors(ppu, line, false);
+  ppu->lineHasActors = front || back;
+  return sprites || ppu->lineHasActors;
+}
+
+static bool PpuEvaluateOam(Ppu *ppu, int line) {
   // TODO: iterate over oam normally to determine in-range sprites,
   //   then iterate those in-range sprites in reverse for tile-fetching
   // TODO: rectangular sprites, wierdness with sprites at -256
   int index = 0, index_end = index;
   int spritesLeft = 32 + 1, tilesLeft = 34 + 1;
   uint8 spriteSizes[2] = { kSpriteSizes[ppu->objSize][0], kSpriteSizes[ppu->objSize][1] };
-  int extra_left_right = ppu->extraLeftRight;
+  int view_left = PpuViewLeft(ppu), view_right = PpuViewRight(ppu);
   if (ppu->renderFlags & kPpuRenderFlags_NoSpriteLimits)
     spritesLeft = tilesLeft = 1024;
   int tilesLeftOrg = tilesLeft;
 
   do {
-    int yy = ppu->oam[index] >> 8;
+    int yy = ppu->oam[index] >> 8, row, x;
+    int highOam = ppu->oam[0x100 + (index >> 4)] >> (index & 15);
+    int spriteSize = spriteSizes[(highOam >> 1) & 1];
+    if (ppu->objPosOn) {
+      // Zoom out: the view has more lines than the 8-bit y can reach.
+      if (!PpuObjPosition(ppu, index >> 1, yy, (ppu->oam[index] & 0xff) + (highOam & 1) * 256, &x, &row))
+        continue;
+      row = line - row;
+      if (row < 0 || row >= spriteSize || x <= -(spriteSize + view_left) || x >= 256 + view_right)
+        continue;
+    } else {
     if (yy == 0xf0)
       continue;  // this works for zelda because sprites are always 8 or 16.
     // check if the sprite is on this line and get the sprite size
-    int row = (line - yy) & 0xff;
-    int highOam = ppu->oam[0x100 + (index >> 4)] >> (index & 15);
-    int spriteSize = spriteSizes[(highOam >> 1) & 1];
+    row = (line - yy) & 0xff;
     if (row >= spriteSize)
       continue;
     // in y-range, get the x location, using the high bit as well
-    int x = (ppu->oam[index] & 0xff) + (highOam & 1) * 256;
-    x -= (x >= 256 + extra_left_right) * 512;
+    x = (ppu->oam[index] & 0xff) + (highOam & 1) * 256;
+    x -= (x >= 256 + view_right) * 512;
     // if in x-range
-    if (x <= -(spriteSize + extra_left_right))
+    if (x <= -(spriteSize + view_left))
       continue;
+    }
     // break if we found 32 sprites already
     if (--spritesLeft == 0) {
       break;
@@ -1277,9 +1816,12 @@ static bool ppu_evaluateSprites(Ppu* ppu, int line) {
     int paletteBase = 0x80 + 16 * ((oam1 & 0xe00) >> 9);
     int prio = SPRITE_PRIO_TO_PRIO((oam1 & 0x3000) >> 12, (oam1 & 0x800) == 0);
     PpuZbufType z = paletteBase + (prio << 8);
+    // Seamless overworld: a sprite of another area uses that area's sprite data.
+    uint8 seam_src = ppu->seamLayer != 0 ? ppu->seamObjSrc[index >> 1] : 0;
+    const uint16 *seam_chr = seam_src ? ppu->seamSource[seam_src - 1]->objChr : NULL;
     
     for (int col = 0; col < spriteSize; col += 8) {
-      if (col + x > -8 - extra_left_right && col + x < 256 + extra_left_right) {
+      if (col + x > -8 - view_left && col + x < 256 + view_right) {
         // break if we found 34 8*1 slivers already
         if (--tilesLeft == 0) {
           return true;
@@ -1287,7 +1829,10 @@ static bool ppu_evaluateSprites(Ppu* ppu, int line) {
         // figure out which tile this uses, looping within 16x16 pages, and get it's data
         int usedCol = oam1 & 0x4000 ? spriteSize - 1 - col : col;
         int usedTile = ((((oam1 & 0xff) >> 4) + (row >> 3)) << 4) | (((oam1 & 0xf) + (usedCol >> 3)) & 0xf);
-        uint16 *addr = &ppu->vram[(objAdr + usedTile * 16 + (row & 0x7)) & 0x7fff];
+        uint32 adr = (objAdr + usedTile * 16 + (row & 0x7)) & 0x7fff;
+        const uint16 *addr = &ppu->vram[adr];
+        if (seam_chr && adr >= ppu->seamObjChrFirst && adr < ppu->seamObjChrEnd)
+          addr = &seam_chr[adr - ppu->seamObjChrFirst];
         uint32 plane = addr[0] | addr[8] << 16;
         // go over each pixel
         int px_left = IntMax(-(col + x + kPpuExtraLeftRight), 0);
@@ -1299,8 +1844,11 @@ static bool ppu_evaluateSprites(Ppu* ppu, int line) {
           uint32 bits = plane >> shift;
           int pixel = (bits >> 0) & 1 | (bits >> 7) & 2 | (bits >> 14) & 4 | (bits >> 21) & 8;
           // draw it in the buffer if there is a pixel here, and the buffer there is still empty
-          if (pixel != 0 && (dst[0] & 0xff) == 0)
+          if (pixel != 0 && (dst[0] & 0xff) == 0) {
             dst[0] = z + pixel;
+            if (seam_src)
+              ppu->seamObjPixelSrc[dst - ppu->objBuffer.data] = seam_src;
+          }
         }
       }
     }

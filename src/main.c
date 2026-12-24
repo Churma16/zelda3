@@ -22,7 +22,9 @@
 #include "zelda_cpu_infra.h"
 
 #include "config.h"
+#include "modern.h"
 #include "assets.h"
+#include "extract.h"
 #include "load_gfx.h"
 #include "util.h"
 #include "audio.h"
@@ -39,6 +41,7 @@ static int RemapSdlButton(int button);
 static void HandleGamepadInput(int button, bool pressed);
 static void HandleGamepadAxisInput(int gamepad_id, int axis, int value);
 static void OpenOneGamepad(int i);
+static void RumbleGamepads(void);
 static void HandleVolumeAdjustment(int volume_adjustment);
 static void LoadAssets();
 static void SwitchDirectory();
@@ -148,9 +151,20 @@ static void DrawPpuFrameWithPerf() {
   int render_scale = PpuGetCurrentRenderScale(g_zenv.ppu, g_ppu_render_flags);
   uint8 *pixel_buffer = 0;
   int pitch = 0;
+  if (enhanced_features1 && DetailedMap_IsOpen()) {
+    // The detailed map draws the whole frame, at a higher resolution.
+    int w = g_snes_width * kDetailedMap_Scale, h = g_snes_height * kDetailedMap_Scale;
+    g_renderer_funcs.BeginDraw(w, h, &pixel_buffer, &pitch);
+    DetailedMap_Draw(pixel_buffer, pitch, w, h);
+    g_renderer_funcs.EndDraw();
+    return;
+  }
+  // Zoom out makes some frames bigger. The window keeps its size, so the pixels get smaller.
+  int width, height;
+  Zoom_FrameSize(g_ppu_render_flags, &width, &height);
 
-  g_renderer_funcs.BeginDraw(g_snes_width * render_scale,
-                             g_snes_height * render_scale,
+  g_renderer_funcs.BeginDraw(width * render_scale,
+                             height * render_scale,
                              &pixel_buffer, &pitch);
   if (g_display_perf || g_config.display_perf_title) {
     static float history[64], average;
@@ -166,6 +180,7 @@ static void DrawPpuFrameWithPerf() {
   } else {
     ZeldaDrawPpuFrame(pixel_buffer, pitch, g_ppu_render_flags);
   }
+  ModernOverlay_Draw(pixel_buffer, pitch, width, height, render_scale);
   if (g_display_perf)
     RenderNumber(pixel_buffer + pitch * render_scale, pitch, g_curr_fps, render_scale == 4);
   g_renderer_funcs.EndDraw();
@@ -232,8 +247,14 @@ static bool SdlRenderer_Init(SDL_Window *window) {
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "best");
 
   int tex_mult = (g_ppu_render_flags & kPpuRenderFlags_4x4Mode7) ? 4 : 1;
+  if (g_config.features1 & (kFeatures1_DetailedMap | kFeatures1_ModernMenu))
+    tex_mult = IntMax(tex_mult, kDetailedMap_Scale);
+  // Big enough for a zoomed out frame too, at the most the live zoom can reach.
+  int zoom_width, zoom_height;
+  Zoom_LargestFrame(&zoom_width, &zoom_height);
   g_texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
-                                g_snes_width * tex_mult, g_snes_height * tex_mult);
+                                IntMax(g_snes_width * tex_mult, zoom_width),
+                                IntMax(g_snes_height * tex_mult, zoom_height));
   if (g_texture == NULL) {
     printf("Failed to create texture: %s\n", SDL_GetError());
     return false;
@@ -246,17 +267,38 @@ static void SdlRenderer_Destroy() {
   SDL_DestroyRenderer(g_renderer);
 }
 
+// Ours: the texture is larger than most frames, and a linear filter also reads the texels
+// next to the frame's right and bottom edges. Those texels get a copy of the frame's edge,
+// so that no older, larger frame shows through there.
+static SDL_Rect g_sdl_lock_rect;
+static uint8 *g_sdl_lock_pixels;
+static int g_sdl_lock_pitch;
+
 static void SdlRenderer_BeginDraw(int width, int height, uint8 **pixels, int *pitch) {
+  int texture_width, texture_height;
+  SDL_QueryTexture(g_texture, NULL, NULL, &texture_width, &texture_height);
   g_sdl_renderer_rect.w = width;
   g_sdl_renderer_rect.h = height;
-  if (SDL_LockTexture(g_texture, &g_sdl_renderer_rect, (void **)pixels, pitch) != 0) {
+  g_sdl_lock_rect.w = IntMin(width + 1, texture_width);
+  g_sdl_lock_rect.h = IntMin(height + 1, texture_height);
+  g_sdl_lock_pixels = NULL;
+  if (SDL_LockTexture(g_texture, &g_sdl_lock_rect, (void **)pixels, pitch) != 0) {
     printf("Failed to lock texture: %s\n", SDL_GetError());
     return;
   }
+  g_sdl_lock_pixels = *pixels, g_sdl_lock_pitch = *pitch;
 }
 
 static void SdlRenderer_EndDraw() {
-
+  int w = g_sdl_renderer_rect.w, h = g_sdl_renderer_rect.h;
+  if (g_sdl_lock_pixels && g_sdl_lock_rect.w > w) {
+    for (int y = 0; y < h; y++) {
+      uint32 *row = (uint32 *)(g_sdl_lock_pixels + y * g_sdl_lock_pitch);
+      row[w] = row[w - 1];
+    }
+  }
+  if (g_sdl_lock_pixels && g_sdl_lock_rect.h > h)
+    memcpy(g_sdl_lock_pixels + h * g_sdl_lock_pitch, g_sdl_lock_pixels + (h - 1) * g_sdl_lock_pitch, g_sdl_lock_rect.w * 4);
 //  uint64 before = SDL_GetPerformanceCounter();
   SDL_UnlockTexture(g_texture);
 //  uint64 after = SDL_GetPerformanceCounter();
@@ -276,9 +318,66 @@ static const struct RendererFuncs kSdlRendererFuncs  = {
 
 void OpenGLRenderer_Create(struct RendererFuncs *funcs, bool use_opengl_es);
 
+#ifdef __IPHONEOS__
+static bool g_main_loop_runs;
+// Ours, for the iPad app. iPadOS ends an app in the background with no quit event, so the app
+// asks for the autosave on its way there. It asks for a load when it put newer saves in the folder.
+void Zelda3_Autosave(bool load) {
+  if (!g_main_loop_runs)
+    return;
+  if (load)
+    ZeldaReadSram();
+  if (g_config.autosave)
+    HandleCommand((load ? kKeys_Load : kKeys_Save) + 0, true);
+}
+
+// Ours, for the iPad app's settings screen (ios/Zelda3/Settings.swift). The game's loop asks the
+// app each frame. The screen shows from Host_Settings, so the game stands still under it. After
+// a change to the settings the loop ends as at a quit, and the app calls main again
+// (Zelda3_StartsAgain). That run reads the new settings and keeps the machine with its state.
+bool Host_WantsSettings(void);
+bool Host_Settings(void);
+// The app plays the vibration itself: ios/Zelda3/Rumble.swift says why.
+void Host_Rumble(float low, float high, double seconds);
+// The buttons that are down on the app's on-screen controls: ios/Zelda3/TouchControls.swift.
+int Host_TouchButtons(void);
+void Host_SideInsets(float insets[2]);
+static bool g_start_again;
+bool Zelda3_StartsAgain(void) { return g_start_again; }
+
+// Ours: fits the frame in the app's window. The window's size and its safe area can change at any
+// time: a hinge, a turn of the device, another app beside it.
+static void FitFrameInWindow(void) {
+  int w, h, logical_w, logical_h;
+  if (SDL_GetRendererOutputSize(g_renderer, &w, &h) != 0 || w <= 0 || h <= 0)
+    return;
+  // The frame has the screen's shape and fills a window of about that shape. In a window of
+  // another shape it keeps its own shape, with bars. |part|: its part of the window's width.
+  float part = (float)h * g_snes_width / ((float)w * g_snes_height);
+  bool fills = g_config.ignore_aspect_ratio && part > 0.95f && part < 1.05f;
+  SDL_RenderGetLogicalSize(g_renderer, &logical_w, &logical_h);
+  if ((logical_w == 0) != fills)
+    SDL_RenderSetLogicalSize(g_renderer, fills ? 0 : g_snes_width, fills ? 0 : g_snes_height);
+  if (fills || part > 1)
+    part = 1;
+  Host_SideInsets(g_host_side_insets);
+  for (int i = 0; i < 2; i++)
+    g_host_side_insets[i] = SDL_max(g_host_side_insets[i] - (1 - part) / 2, 0) / part;
+}
+#endif
+
 #undef main
+#ifdef ZELDA3_MAIN  // Ours: a host program (the iPad app) has its own main and calls this one.
+#define main ZELDA3_MAIN
+#endif
 int main(int argc, char** argv) {
   argc--, argv++;
+  // Ours: `zelda3 --extract-assets [rom]` builds zelda3_assets.dat in this folder and quits.
+  if (argc >= 1 && strcmp(argv[0], "--extract-assets") == 0) {
+    const char *err = ExtractAssets(argc >= 2 ? argv[1] : "zelda3.sfc", "zelda3_assets.dat");
+    fprintf(stderr, "%s\n", err ? err : "Wrote zelda3_assets.dat");
+    return err ? 1 : 0;
+  }
   const char *config_file = NULL;
   if (argc >= 2 && strcmp(argv[0], "--config") == 0) {
     config_file = argv[1];
@@ -287,17 +386,37 @@ int main(int argc, char** argv) {
     SwitchDirectory();
   }
   ParseConfigFile(config_file);
+  // Ours: a start after the app's settings screen loads these again too, for a new Link sprite.
   LoadAssets();
   LoadLinkGraphics();
-
-  ZeldaInitialize();
-  g_zenv.ppu->extraLeftRight = UintMin(g_config.extended_aspect_ratio, kPpuExtraLeftRight);
+#ifdef __IPHONEOS__
+  if (!g_start_again)
+#endif
+    ZeldaInitialize();
+#ifdef __IPHONEOS__
+  // Ours: a wide frame takes the shape of the device's screen, not the shape the setting names.
+  SDL_Rect screen;
+  if (g_config.extended_aspect_ratio && SDL_InitSubSystem(SDL_INIT_VIDEO) == 0 && SDL_GetDisplayBounds(0, &screen) == 0) {
+    int width = (g_config.extend_y ? 240 : 224) * IntMax(screen.w, screen.h) / IntMin(screen.w, screen.h);
+    g_config.extended_aspect_ratio = IntMin(IntMax(width - 256, 0) / 2, 96);
+    // The frame has a whole, even number of pixels, so it is up to 2 pixels narrower than
+    // the screen's shape. It stretches over that, with no thin bars at the sides.
+    if (width >= 256 && width <= 256 + 2 * 96)
+      g_config.ignore_aspect_ratio = true;
+  }
+#endif
+  // 96 is the widest side space of a screen that is not zoomed out.
+  g_zenv.ppu->extraLeftRight = UintMin(g_config.extended_aspect_ratio, 96);
   g_snes_width = (g_config.extended_aspect_ratio * 2 + 256);
   g_snes_height = (g_config.extend_y ? 240 : 224);
+  Zoom_Setup(g_zenv.ppu->extraLeftRight, g_snes_height, g_config.zoom_out);
+  CompanionApi_Init(g_config.companion_api);
+  Vibration_Setup(g_config.controller_vibration);
 
 
   // Delay actually setting those features in ram until any snapshots finish playing.
   g_wanted_zelda_features = g_config.features0;
+  g_wanted_zelda_features1 = g_config.features1;
 
   g_ppu_render_flags = g_config.new_renderer * kPpuRenderFlags_NewRenderer |
                        g_config.enhanced_mode7 * kPpuRenderFlags_4x4Mode7 |
@@ -336,6 +455,12 @@ int main(int argc, char** argv) {
   int window_width  = custom_size ? g_config.window_width  : g_current_window_scale * g_snes_width;
   int window_height = custom_size ? g_config.window_height : g_current_window_scale * g_snes_height;
 
+#ifdef __IPHONEOS__
+  // Ours: iPadOS has no desktop OpenGL, so the SDL renderer draws (with Metal). The frame
+  // fills the screen, at the screen's full resolution.
+  g_win_flags = SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_ALLOW_HIGHDPI;
+  g_renderer_funcs = kSdlRendererFuncs;
+#else
   if (g_config.output_method == kOutputMethod_OpenGL ||
       g_config.output_method == kOutputMethod_OpenGL_ES) {
     g_win_flags |= SDL_WINDOW_OPENGL;
@@ -343,6 +468,7 @@ int main(int argc, char** argv) {
   } else {
     g_renderer_funcs = kSdlRendererFuncs;
   }
+#endif
 
   SDL_Window* window = SDL_CreateWindow(kWindowTitle, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, window_width, window_height, g_win_flags);
   if(window == NULL) {
@@ -397,8 +523,20 @@ int main(int argc, char** argv) {
   uint32 frameCtr = 0;
   bool audiopaused = true;
 
+#ifdef __IPHONEOS__
+  if (g_start_again) {
+    g_start_again = false;
+    ZeldaApuLock();
+    ZeldaResetKeepState();
+    ZeldaApuUnlock();
+  } else
+#endif
   if (g_config.autosave)
     HandleCommand(kKeys_Load + 0, true);
+#ifdef __IPHONEOS__
+  g_main_loop_runs = true;
+  g_host_has_settings = true;
+#endif
 
   while(running) {
     while(SDL_PollEvent(&event)) {
@@ -440,6 +578,29 @@ int main(int argc, char** argv) {
       }
     }
 
+    CompanionApi_Poll();
+
+#ifdef __IPHONEOS__
+    // The app asks each frame, and the start menu's Settings entry asks with its flag.
+    bool wants_settings = Host_WantsSettings();
+    if (wants_settings || g_host_wants_settings) {
+      g_host_wants_settings = false;
+      if (device)
+        SDL_PauseAudioDevice(device, audiopaused = true);
+      if (Host_Settings()) {
+        g_start_again = true, g_main_loop_runs = false;
+        break;
+      }
+    }
+    // Ours: the game stands still while the app is not in front. SDL2 marks the window minimized then.
+    if (SDL_GetWindowFlags(g_window) & SDL_WINDOW_MINIMIZED) {
+      if (!audiopaused && device)
+        SDL_PauseAudioDevice(device, audiopaused = true);
+      SDL_Delay(16);
+      continue;
+    }
+#endif
+
     if (g_paused != audiopaused) {
       audiopaused = g_paused;
       if (device)
@@ -456,10 +617,16 @@ int main(int argc, char** argv) {
     if (g_input1_state & 0xf0)
       g_gamepad_buttons = 0;
     inputs |= g_gamepad_buttons;
+#ifdef __IPHONEOS__
+    inputs |= Host_TouchButtons();
+#endif
 
+    inputs = Zoom_SelectButtons(inputs, g_config.select_zoom);
+    Zoom_Animate();
     SDL_LockMutex(g_audio_mutex);
     bool is_replay = ZeldaRunFrame(inputs);
     SDL_UnlockMutex(g_audio_mutex);
+    RumbleGamepads();
 
     frameCtr++;
 
@@ -467,6 +634,9 @@ int main(int argc, char** argv) {
       continue;
     }
 
+#ifdef __IPHONEOS__
+    FitFrameInWindow();
+#endif
     DrawPpuFrameWithPerf();
 
     if (g_config.display_perf_title) {
@@ -478,25 +648,27 @@ int main(int argc, char** argv) {
     // if vsync isn't working, delay manually
     curTick = SDL_GetTicks();
 
-    if (!g_config.disable_frame_delay) {
-      static const uint8 delays[3] = { 17, 17, 16 }; // 60 fps
-      lastTick += delays[frameCtr % 3];
+    // Ours: vsync alone plays too fast on a display above 60 Hz. So DisableFrameDelay lets the
+    // game run 25 ms ahead, which a 60 Hz display does not reach, and then it waits too.
+    static const uint8 delays[3] = { 17, 17, 16 }; // 60 fps
+    uint32 ahead = g_config.disable_frame_delay ? 25 : 0;
+    lastTick += delays[frameCtr % 3];
 
-      if (lastTick > curTick) {
-        uint32 delta = lastTick - curTick;
-        if (delta > 500) {
-          lastTick = curTick - 500;
-          delta = 500;
-        }
-//        printf("Sleeping %d\n", delta);
-        SDL_Delay(delta);
-      } else if (curTick - lastTick > 500) {
-        lastTick = curTick;
+    if (lastTick > curTick + ahead) {
+      uint32 delta = lastTick - curTick - ahead;
+      if (delta > 500) {
+        lastTick = curTick - 500;
+        delta = 500;
       }
+//      printf("Sleeping %d\n", delta);
+      SDL_Delay(delta);
+    } else if (curTick > lastTick + 500) {
+      lastTick = curTick;
     }
   }
   if (g_config.autosave)
     HandleCommand(kKeys_Save + 0, true);
+  CompanionApi_Shutdown();
 
   // clean sdl
   if (g_config.enable_audio) {
@@ -644,6 +816,9 @@ static void HandleCommand_Locked(uint32 j, bool pressed) {
     case kKeys_ToggleRenderer: g_ppu_render_flags ^= kPpuRenderFlags_NewRenderer; break;
     case kKeys_VolumeUp:
     case kKeys_VolumeDown: HandleVolumeAdjustment(j == kKeys_VolumeUp ? 1 : -1); break;
+    case kKeys_ViewZoomIn: Zoom_Key(-1); break;
+    case kKeys_ViewZoomOut: Zoom_Key(1); break;
+    case kKeys_ViewZoomReset: Zoom_Key(0); break;
     default: assert(0);
     }
   }
@@ -653,6 +828,23 @@ static void HandleInput(int keyCode, int keyMod, bool pressed) {
   int j = FindCmdForSdlKey(keyCode, keyMod);
   if (j != 0)
     HandleCommand(j, pressed);
+}
+
+// Plays the frame's new vibration pulse on the gamepads that can vibrate.
+static void RumbleGamepads(void) {
+  uint16 low, high;
+  uint32 ms;
+  if (!Vibration_Take(&low, &high, &ms))
+    return;
+#ifdef __IPHONEOS__
+  Host_Rumble(low / 65535.0f, high / 65535.0f, ms / 1000.0);
+#else
+  for (int i = 0; i < SDL_NumJoysticks(); i++) {
+    SDL_GameController *c = SDL_GameControllerFromInstanceID(SDL_JoystickGetDeviceInstanceID(i));
+    if (c)
+      SDL_GameControllerRumble(c, low, high, ms);
+  }
+#endif
 }
 
 static void OpenOneGamepad(int i) {
@@ -794,12 +986,13 @@ static bool ParseLinkGraphics(uint8 *file, size_t length) {
 }
 
 static void LoadLinkGraphics() {
+  kGlovesColor[0] = 0x52f6, kGlovesColor[1] = 0x376;  // Ours: not those of the last start's sprite
   if (g_config.link_graphics) {
     fprintf(stderr, "Loading Link Graphics: %s\n", g_config.link_graphics);
     size_t length = 0;
     uint8 *file = ReadWholeFile(g_config.link_graphics, &length);
     if (file == NULL || !ParseLinkGraphics(file, length))
-      Die("Unable to load file");
+      fprintf(stderr, "Unable to load it. Link keeps his own look.\n");  // Ours: it stopped the game
     free(file);
   }
 }
@@ -810,7 +1003,17 @@ uint32 g_asset_sizes[kNumberOfAssets];
 
 static void LoadAssets() {
   size_t length = 0;
-  uint8 *data = ReadWholeFile("zelda3_assets.dat", &length);
+  static uint8 *data;
+  free(data);
+  data = ReadWholeFile("zelda3_assets.dat", &length);
+  if (!data) {
+    // Ours: build zelda3_assets.dat from zelda3.sfc, with no Python (src/extract.c).
+    const char *err = ExtractAssets("zelda3.sfc", "zelda3_assets.dat");
+    if (!err)
+      data = ReadWholeFile("zelda3_assets.dat", &length);
+    else
+      fprintf(stderr, "Unable to build zelda3_assets.dat from zelda3.sfc: %s\n", err);
+  }
   if (!data) {
     size_t bps_length, bps_src_length;
     uint8 *bps, *bps_src;

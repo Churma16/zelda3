@@ -6,6 +6,7 @@
 #include "overworld.h"
 #include "messaging.h"
 #include "sprite.h"
+#include "modern_slot.h"
 
 #define selectfile_R16 g_ram[0xc8]
 #define selectfile_R17 g_ram[0xc9]
@@ -134,6 +135,7 @@ void SelectFile_Func16() {
       memset(g_zenv.sram + k * 0x500, 0, 0x500);
       memset(g_zenv.sram + k * 0x500 + 0xf00, 0, 0x500);
       ZeldaWriteSram();
+      ModernSlot_Erase(k);
     }
     ReturnToFileSelect();
     subsubmodule_index = 0;
@@ -605,6 +607,7 @@ void CopyFile_HandleConfirmation() {  // 8cd371
       memcpy(g_zenv.sram + (selectfile_R18 >> 1) * 0x500, g_zenv.sram + (selectfile_R20 >> 1) * 0x500, 0x500);
       selectfile_arr1[(selectfile_R18 >> 1)] = 1;
       ZeldaWriteSram();
+      ModernSlot_Copy(selectfile_R20 >> 1, selectfile_R18 >> 1);
     }
     ReturnToFileSelect();
     selectfile_R16 = 0;
@@ -748,6 +751,7 @@ void NameFile_EraseSave() {  // 8cd89c
   int offs = selectfile_R16 * 0x500;
   attract_legend_ctr = offs;
   memset(g_zenv.sram + offs, 0, 0x500);
+  ModernSlot_Erase(selectfile_R16);
   uint16 *name = (uint16 *)(g_zenv.sram + offs + kSrmOffs_Name);
   name[0] = name[1] = name[2] = name[3] = name[4] = name[5] = 0xa9;
 }

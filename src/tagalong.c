@@ -599,11 +599,16 @@ void Tagalong_Draw() {  // 89a907
 }
 
 static inline void SetOam_Follower(OamEnt *oam, uint16 x, uint16 y, uint8 charnum, uint8 flags, uint8 big) {
+  // With kFeatures1_LinkInSideSpace the follower can be in the right side space too (96 is
+  // the widest side space of a screen that is not zoomed out).
+  uint16 x_end = (enhanced_features1 & kFeatures1_LinkInSideSpace) ? 0x180 + 96 : 0x180;
   oam->x = x;
-  oam->y = (uint16)(x + 0x80) < 0x180 && (big |= x >> 8 & 1, (uint16)(y + 0x10) < 0x100) ? y : 0xf0;
+  oam->y = (uint16)(x + 0x80) < x_end && (big |= x >> 8 & 1, (uint16)(y + 0x10) < 0x100) ? y : 0xf0;
   oam->charnum = charnum;
   oam->flags = flags;
   bytewise_extended_oam[oam - oam_buf] = big;
+  if (enhanced_features1 & kFeatures1_ZoomOut)
+    ZoomOam_Set(oam, x, y);
 }
 
 

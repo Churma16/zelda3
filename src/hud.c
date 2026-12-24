@@ -3,6 +3,7 @@
 
 #include "variables.h"
 #include "messaging.h"
+#include "modern.h"
 
 enum {
   kNewStyleInventory = 0,
@@ -26,6 +27,11 @@ static void Hud_Update_Hearts();
 const uint8 kMaxBombsForLevel[] = { 10, 15, 20, 25, 30, 35, 40, 50 };
 const uint8 kMaxArrowsForLevel[] = { 30, 35, 40, 45, 50, 55, 60, 70 };
 static const uint8 kMaxHealthForLevel[] = { 9, 9, 9, 9, 9, 9, 9, 9, 17, 17, 17, 17, 17, 17, 17, 25, 25, 25, 25, 25, 25 };
+
+// The health at which the low health beep sounds.
+bool Hud_HealthIsLow() {
+  return link_health_current < kMaxHealthForLevel[link_health_capacity >> 3];
+}
 
 #define HUDXY(x, y) ((x) + (y) * 32)
 
@@ -420,8 +426,7 @@ void Hud_RefillLogic() {  // 8ddb92
     }
   }
 
-  if (!flag_is_link_immobilized && !link_hearts_filler &&
-      link_health_current < kMaxHealthForLevel[link_health_capacity >> 3]) {
+  if (!flag_is_link_immobilized && !link_hearts_filler && Hud_HealthIsLow()) {
     if (link_lowlife_countdown_timer_beep) {
       link_lowlife_countdown_timer_beep--;
     } else if (!sound_effect_1) {
@@ -596,9 +601,11 @@ static void Hud_EquipItemBelow(uint8 *item) {  // 8ddf00
 
 int GetCurrentItemButtonIndex() {
   if (enhanced_features0 & kFeatures0_SwitchLR) {
+    // With the item bar on, R opens the bar, so it can't hold an item. With the lock-on, L
+    // takes the lock.
     return (joypad1L_last & kJoypadL_X) ? 1 :
-           (joypad1L_last & kJoypadL_L) ? 2 :
-           (joypad1L_last & kJoypadL_R) ? 3 : 0;
+           (joypad1L_last & kJoypadL_L) && !(enhanced_features1 & kFeatures1_LockOn) ? 2 :
+           (joypad1L_last & kJoypadL_R) && !(enhanced_features1 & kFeatures1_ItemBar) ? 3 : 0;
   }
   return 0;
 }
@@ -607,6 +614,12 @@ uint8 *GetCurrentItemButtonPtr(int i) {
   return (i == 0) ? &hud_cur_item : 
          (i == 1) ? &hud_cur_item_x : 
          (i == 2) ? &hud_cur_item_l : &hud_cur_item_r;
+}
+
+// X uses its item, so Select opens the map. With ItemSwitchLR off, X is the map button
+// again, also when a save still has an item on X.
+bool Hud_XHoldsItem() {
+  return hud_cur_item_x != 0 && (enhanced_features0 & kFeatures0_SwitchLR);
 }
 
 void Hud_NormalMenu() {  // 8ddf15
@@ -1503,19 +1516,69 @@ const uint16 *Hud_GetItemBoxPtr(int item) {
   return kHudItemBoxGfxPtrs[item]->v;
 }
 
+// Helpers for the modern item bar (src/item_bar.c).
+int Hud_GetItemCount() {
+  return kHudItemCount;
+}
+
+uint8 Hud_GetItemAtPosition(int pos) {
+  uint8 item = hud_inventory_order[pos];
+  return item ? item : pos + 1;
+}
+
+bool Hud_HaveItem(uint8 item) {
+  return item != 0 && item <= kHudItemCount && Hud_DoWeHaveThisItem(item);
+}
+
+// The bottle item counts as owned only when a bottle is selected. The game selects the
+// first bottle when the menu opens (Hud_Init), so a new bottle has no selection before
+// that. The item bar selects it in the same way.
+void Hud_SelectBottle() {
+  int first_bottle = 0;
+  while (first_bottle < 4 && link_bottle_info[first_bottle] == 0)
+    first_bottle++;
+  if (first_bottle == 4)
+    link_item_bottle_index = 0;
+  else if (link_item_bottle_index == 0)
+    link_item_bottle_index = first_bottle + 1;
+}
+
+// Returns the 2x2 BG3 tilemap entries of the icon for |item|.
+const uint16 *Hud_GetItemIconTiles(uint8 item) {
+  return Hud_GetIconForItem(item)->v;
+}
+
+void Hud_EquipItem(uint8 item) {
+  if (item == hud_cur_item)
+    return;
+  hud_cur_item = item;
+  Hud_UpdateEquippedItem();
+  Hud_UpdateItemBox();
+  flag_update_hud_in_nmi++;
+}
+
 void Hud_HandleItemSwitchInputs() {
+  bool item_bar = (enhanced_features1 & kFeatures1_ItemBar) != 0;
+  if (item_bar)
+    ItemBar_PlayerControl();
+
   if (!(enhanced_features0 & kFeatures0_SwitchLR))
     return;
   
   bool direction;
   
-  if (filtered_joypad_L & kJoypadL_L && (hud_cur_item_l == 0))
-    direction = (hud_cur_item_r != 0);
-  else if (filtered_joypad_L & kJoypadL_R && (hud_cur_item_r == 0))
+  // With the item bar on, R belongs to the bar. A tap of R cycles forward there. With the
+  // lock-on, L belongs to the lock.
+  if (filtered_joypad_L & kJoypadL_L && (hud_cur_item_l == 0) && !(enhanced_features1 & kFeatures1_LockOn))
+    direction = (hud_cur_item_r != 0) && !item_bar;
+  else if (filtered_joypad_L & kJoypadL_R && (hud_cur_item_r == 0) && !item_bar)
     direction = true;
   else
     return;
+  Hud_CycleItem(direction);
+}
 
+void Hud_CycleItem(bool direction) {
   uint8 item = hud_cur_item;
   for (int i = 0; i < kHudItemCount; i++) {
     if (!direction)
@@ -1535,7 +1598,7 @@ void Hud_HandleItemSwitchInputs() {
   }
 }
 
-static void Hud_ReorderItem(int direction) {
+static void Hud_MoveItemInOrder(int direction) {
   // Initialize inventory order on first use
   if (hud_inventory_order[0] == 0) {
     for (int i = 0; i < 24; i++)
@@ -1549,6 +1612,29 @@ static void Hud_ReorderItem(int direction) {
   uint8 t = hud_inventory_order[old_pos];
   hud_inventory_order[old_pos] = hud_inventory_order[new_pos];
   hud_inventory_order[new_pos] = t;
+}
+
+static void Hud_ReorderItem(int direction) {
+  Hud_MoveItemInOrder(direction);
   Hud_DrawYButtonItems();
   sound_effect_2 = 32;
+}
+
+bool Hud_MenuStep(int dir, bool reorder) {
+  if (!Hud_HaveAnyItems())
+    return false;
+  if (reorder) {
+    static const int8 kMove[4] = { kNewStyleInventory ? -6 : -5, kNewStyleInventory ? 6 : 5, -1, 1 };
+    Hud_MoveItemInOrder(kMove[dir]);
+    return true;
+  }
+  uint8 *item_p = GetCurrentItemButtonPtr(GetCurrentItemButtonIndex());
+  uint8 old_item = *item_p;
+  switch (dir) {
+  case 0: Hud_EquipItemAbove(item_p); break;
+  case 1: Hud_EquipItemBelow(item_p); break;
+  case 2: Hud_EquipPrevItem(item_p); break;
+  default: Hud_EquipNextItem(item_p); break;
+  }
+  return *item_p != old_item;
 }

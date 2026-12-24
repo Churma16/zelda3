@@ -759,6 +759,26 @@ void CalculateSwordHitBox() {  // 879e63
   player_oam_x_offset = kSwordOamXOffs[i];
 }
 
+// With kFeatures1_LinkInSideSpace, Link can stand in the side space of a wide screen.
+// LinkOam_Main makes most x values from the 8-bit screen x, so there those parts wrap to
+// the other side of the screen. Give each of Link's 12 OAM entries the x bit 8 that puts
+// it near Link.
+static void LinkOam_FixWideX() {
+  if (!(enhanced_features1 & kFeatures1_LinkInSideSpace))
+    return;
+  uint16 center = link_x_coord - BG2HOFS_copy2 + 8;
+  int first = sort_sprites_offset_into_oam_buffer >> 2;
+  for (int i = first; i < first + 12; i++) {
+    uint16 x = oam_buf[i].x | (bytewise_extended_oam[i] & 1) << 8;
+    // 128 to 383 pixels from Link (in 9 bits): the entry is 256 pixels off.
+    if ((uint16)(((x - center) & 0x1ff) - 0x80) < 0x100)
+      bytewise_extended_oam[i] ^= 1;
+  }
+  // Zoom out: Link can be further from the SNES screen than 9-bit x and 8-bit y reach.
+  if (enhanced_features1 & kFeatures1_ZoomOut)
+    ZoomOam_Near(first, 12, (int16)center, (int16)(link_y_coord - BG2VOFS_copy2 + 12));
+}
+
 void LinkOam_Main() {  // 8da18e
   uint16 y_coord_backup = link_y_coord;
 
@@ -769,8 +789,15 @@ void LinkOam_Main() {  // 8da18e
     link_y_coord += kPlayerOam_StairsOffsY[t];
   }
 
+  // In the saddle (src/horse.c) Link's picture is higher, with no shadow, grass or ripples
+  // at his feet.
+  uint8 ride_height = Horse_RideHeight();
+  uint8 grass_backup = draw_water_ripples_or_grass;
+  if (ride_height)
+    draw_water_ripples_or_grass = 0;
+
   uint8 xcoord = link_x_coord - BG2HOFS_copy2;
-  uint8 ycoord = link_y_coord - BG2VOFS_copy2;
+  uint8 ycoord = link_y_coord - BG2VOFS_copy2 - ride_height;
   player_oam_x_offset = player_oam_y_offset = 0x80;
   uint8 scratch_0_var = (draw_water_ripples_or_grass != 0);
   oam_priority_value = kPlayerOam_FloorOamPrio[link_is_on_lower_level];
@@ -1038,7 +1065,7 @@ continue_after_set:
   if (link_visibility_status != 12 && link_player_handler_state != kPlayerState_AsleepInBed) {
     if (value_computed_for_player_oam != 5 && draw_water_ripples_or_grass) {
       LinkOam_DrawFootObject(r4loc, xcoord, ycoord);
-    } else if (link_auxiliary_state != 4 && link_player_handler_state != kPlayerState_Swimming) {
+    } else if (link_auxiliary_state != 4 && link_player_handler_state != kPlayerState_Swimming && !ride_height) {
       if (player_near_pit_state != 0 && player_near_pit_state != 1) {
         if (link_this_controls_sprite_oam >= 6) {
           LinkOam_DrawDungeonFallShadow(r4loc, xcoord);
@@ -1095,9 +1122,14 @@ continue_after_set:
     }
   }
 
+  LinkOam_FixWideX();
+
   uint16 t;
   bool hide_shadow = true;
-  if (is_standing_in_doorway && ((t = link_x_coord - BG2HOFS_copy2) < 4 || t >= 252 || (t = link_y_coord - BG2VOFS_copy2) < 4 || t >= 224) ||
+  // In a doorway Link hides outside the SNES screen, for the scroll to the next room. A
+  // seamless door has no scroll: the zoomed view shows him there.
+  bool seam_door = main_module_index == 7 && submodule_index == kDungeonSubmodule_SeamDoor;
+  if (is_standing_in_doorway && !seam_door && ((t = link_x_coord - BG2HOFS_copy2) < 4 || t >= 252 || (t = link_y_coord - BG2VOFS_copy2) < 4 || t >= 224) ||
       (hide_shadow = false,
       submodule_index == 0 && countdown_for_blink && --countdown_for_blink >= 4 && (countdown_for_blink & 1) == 0 ||
       link_visibility_status == 12 ||
@@ -1129,6 +1161,7 @@ continue_after_set:
 
   if (submodule_index == 18 || submodule_index == 19)
     link_y_coord = y_coord_backup;
+  draw_water_ripples_or_grass = grass_backup;
 }
 
 uint8 FindMostSignificantBit(uint8 v) {  // 8daac3

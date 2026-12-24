@@ -1,6 +1,7 @@
 #include "zelda_rtl.h"
 #include "variables.h"
 #include "misc.h"
+#include "dungeon.h"
 #include "nmi.h"
 #include "poly.h"
 #include "attract.h"
@@ -11,10 +12,13 @@
 #include "util.h"
 #include "audio.h"
 #include "assets.h"
+#include "modern.h"
+#include "seamless.h"
+#include "load_gfx.h"
 ZeldaEnv g_zenv;
 uint8 g_ram[131072];
 
-uint32 g_wanted_zelda_features;
+uint32 g_wanted_zelda_features, g_wanted_zelda_features1;
 
 static void Startup_InitializeMemory();
 
@@ -139,12 +143,19 @@ static void SimpleHdma_DoLine(SimpleHdma *c) {
 
 static void ConfigurePpuSideSpace() {
   // Let PPU impl know about the maximum allowed extra space on the sides and bottom
-  int extra_right = 0, extra_left = 0, extra_bottom = 0;
+  int extra_right = 0, extra_left = 0, extra_top = 0, extra_bottom = 0, window_shift = 0;
 //  printf("main %d, sub %d  (%d, %d, %d)\n", main_module_index, submodule_index, BG2HOFS_copy2, room_bounds_x.v[2 | (quadrant_fullsize_x >> 1)], quadrant_fullsize_x >> 1);
   int mod = main_module_index;
   if (mod == 14)
     mod = saved_module_for_menu;
-  if (mod == 9) {
+  if (player_is_indoors && g_zenv.ppu->objPosOn) {
+    // Zoom out indoors: the part of the room in the view (Zoom_RoomView).
+    Zoom_RoomSideSpace(&extra_left, &extra_right, &extra_top, &extra_bottom);
+  } else if (mod == 9 || (mod == 18 && (ow_cam_margin || g_zenv.ppu->objPosOn) && !player_is_indoors) ||
+             (mod == 17 && !player_is_indoors && g_zenv.ppu->objPosOn)) {
+    // With the widescreen camera, Link can die in the side space of the overworld: keep it.
+    // Zoom out keeps the view while the overworld fades after a fall into a hole, and while
+    // Link dies.
     if (main_module_index == 14 && submodule_index == 7 && overworld_map_state >= 4) {
       // World map
       extra_left = kPpuExtraLeftRight, extra_right = kPpuExtraLeftRight;
@@ -153,11 +164,24 @@ static void ConfigurePpuSideSpace() {
       // outdoors
       extra_left = BG2HOFS_copy2 - ow_scroll_vars0.xstart;
       extra_right = ow_scroll_vars0.xend - BG2HOFS_copy2;
+      // Widescreen camera: during a left or right edge scroll the tilemap holds
+      // both areas, so show the full width.
+      if (ow_cam_margin && (overworld_screen_trans_dir_bits & 3))
+        extra_left = extra_right = kPpuExtraLeftRight;
+      extra_top = BG2VOFS_copy2 - ow_scroll_vars0.ystart;
       extra_bottom = ow_scroll_vars0.yend - BG2VOFS_copy2;
+      Seamless_AdjustSideSpace(&extra_left, &extra_right, &extra_top, &extra_bottom);
+      // Zoom out: without the seamless tile grid (in an edge scroll) only the BG tilemap
+      // draws, and it holds 512 pixels. Show the normal screen in the middle.
+      if (g_zenv.ppu->extraTop && g_zenv.ppu->seamLayer == 0) {
+        extra_left = IntMax(IntMin(extra_left, g_zoom.native_side), 0);
+        extra_right = IntMax(IntMin(extra_right, g_zoom.native_side), 0);
+        extra_top = extra_bottom = 0;
+      }
     }
   } else if (mod == 7) {
     // indoors, except when the light cone is in use
-    if (!(hdr_dungeon_dark_with_lantern && TS_copy != 0)) {
+    if (!Dungeon_LampLightShows()) {
       int qm = quadrant_fullsize_x >> 1;
       extra_left = IntMax(BG2HOFS_copy2 - room_bounds_x.v[qm], 0);
       extra_right = IntMax(room_bounds_x.v[qm + 2] - BG2HOFS_copy2, 0);
@@ -168,14 +192,80 @@ static void ConfigurePpuSideSpace() {
   } else if (mod == 20 || mod == 0 || mod == 1) {
     extra_left = kPpuExtraLeftRight, extra_right = kPpuExtraLeftRight;
     extra_bottom = 16;
+  } else if ((mod == 15 || mod == 16) && ow_cam_margin && !player_is_indoors) {
+    // The iris on the overworld with the widescreen camera: show the side space that its
+    // window moved into (IrisSpotlight_WideShift).
+    window_shift = ow_iris_shift;
+    extra_left = IntMax(-window_shift, 0), extra_right = IntMax(window_shift, 0);
   }
-  PpuSetExtraSideSpace(g_zenv.ppu, extra_left, extra_right, extra_bottom);
+  // Zoom out: the game over screens (red, then black) show the backdrop, BG3 and sprites,
+  // with no room or world on BG1 and BG2. They fill the frame (the PPU limits each side to
+  // the view).
+  if (g_zenv.ppu->objPosOn && main_module_index == 18 && !(TM_copy & 3)) {
+    extra_left = extra_right = kPpuExtraLeftRight;
+    extra_top = extra_bottom = kPpuExtraLeftRight;
+  }
+  // Zoom out: a window from an HDMA table (the iris at a door outdoors, the desert prayer)
+  // covers only the SNES screen lines. Show no lines above or below them. (The other irises
+  // cover the whole frame: Zoom_ConfigureIris.)
+  if (g_zenv.ppu->objPosOn && W12SEL_copy == 0x33 && (HDMAEN_copy & 0x80) && !g_zenv.ppu->irisOn)
+    extra_top = extra_bottom = 0;
+  PpuSetExtraSideSpace(g_zenv.ppu, extra_left, extra_right, extra_top, extra_bottom);
+  g_zenv.ppu->windowShift = window_shift;
 }
+
+// Zoom out indoors: after a seamless door the view can be so far from the game's camera that
+// it does not hold the whole SNES screen (Zoom_RoomView). The PPU then draws a bigger frame
+// that holds the view and the SNES screen, and the view is cut out of it.
+enum { kZoomCutLines = 768 };
+static uint32 g_zoom_cut_buf[kPpuXPixels * kZoomCutLines];
+
+float g_host_side_insets[2];
 
 void ZeldaDrawPpuFrame(uint8 *pixel_buffer, size_t pitch, uint32 render_flags) {
   SimpleHdma hdma_chans[2];
+  Ppu *ppu = g_zenv.ppu;
 
-  PpuBeginDrawing(g_zenv.ppu, pixel_buffer, pitch, render_flags);
+  // Zoom out: the PPU draws the bigger view this frame. The SNES screen starts extraTop
+  // lines down in the buffer.
+  bool zoom = Zoom_FrameIsZoomed(render_flags);
+  int shift_x, shift_y;
+  Zoom_RoomView(zoom, &shift_x, &shift_y);
+  // Text stays in the middle of the frame, also where the SNES screen is not there.
+  bool text = zoom && Zoom_TextInMiddle();
+  ppu->textShiftX = text ? -shift_x : 0, ppu->textShiftY = text ? -shift_y : 0;
+  int side = zoom ? g_zoom.side : g_zoom.native_side;
+  // The view's space around the SNES screen. A negative one cuts into the SNES screen.
+  int left = side + shift_x, right = side - shift_x;
+  int top = zoom ? g_zoom.top + shift_y : 0, bottom = zoom ? g_zoom.bottom - shift_y : 16;
+  int cut_x = IntMax(-left, 0), cut_y = IntMax(-top, 0);
+  bool cut = zoom && (left < 0 || right < 0 || top < 0 || bottom < 0);
+  uint8 *view_buffer = pixel_buffer;
+  size_t view_pitch = pitch;
+  Zoom_SetScreenOrigin(left, top);
+  ppu->hudCutLeft = ppu->hudCutRight = 0;
+  if (cut) {
+    ppu->hudCutLeft = cut_x, ppu->hudCutRight = IntMax(-right, 0);
+    left = IntMax(left, 0), right = IntMax(right, 0), top = IntMax(top, 0), bottom = IntMax(bottom, 0);
+    side = (left + right + 1) >> 1, shift_x = left - side;
+    ppu->hudCutRight += 2 * side - left - right;
+    pixel_buffer = (uint8 *)g_zoom_cut_buf, pitch = kPpuXPixels * sizeof(uint32);
+    assert(side <= kPpuExtraLeftRight && top + 224 + bottom < kZoomCutLines);
+  }
+  // The HUD in the corners starts 14 pixels from the frame's sides.
+  int frame_width = 256 + 2 * (zoom ? g_zoom.side : g_zoom.native_side);
+  ppu->hudCutLeft += IntMax((int)(g_host_side_insets[0] * frame_width) - 14, 0);
+  ppu->hudCutRight += IntMax((int)(g_host_side_insets[1] * frame_width) - 14, 0);
+  ppu->extraLeftRight = side;
+  ppu->frameShiftX = shift_x;
+  ppu->extraTop = top;
+  ppu->extraBottomMax = bottom;
+  ppu->objPosOn = zoom;
+  ppu->hudShiftY = 0;
+  Zoom_ConfigureIris(zoom);
+  Zoom_ConfigureOutside(zoom);
+
+  PpuBeginDrawing(g_zenv.ppu, pixel_buffer + ppu->extraTop * pitch, pitch, render_flags);
 
   dma_startDma(g_zenv.dma, HDMAEN_copy, true);
 
@@ -194,12 +284,27 @@ void ZeldaDrawPpuFrame(uint8 *pixel_buffer, size_t pitch, uint32 render_flags) {
       PpuSetMode7PerspectiveCorrection(g_zenv.ppu, 0, 0);
   }
 
-  if (g_zenv.ppu->extraLeftRight != 0 || render_flags & kPpuRenderFlags_Height240)
+  Seamless_ConfigurePpu();
+  if (g_zenv.ppu->extraLeftRight != 0 || render_flags & kPpuRenderFlags_Height240 || zoom) {
     ConfigurePpuSideSpace();
+  } else {
+    // A frame with no space around the SNES screen. At 4:3 a zoomed frame before it had some:
+    // none of it stays (the mode 7 map drew past its lines with it).
+    PpuSetExtraSideSpace(g_zenv.ppu, 0, 0, 0, 0);
+    g_zenv.ppu->windowShift = 0;
+  }
+  ModernHud_ConfigurePpu();
+  Horse_ConfigurePpu();
+  TitleSides_ConfigurePpu();
 
-  int height = render_flags & kPpuRenderFlags_Height240 ? 240 : 224;
+  int height = zoom ? 224 + ppu->extraBottomMax : render_flags & kPpuRenderFlags_Height240 ? 240 : 224;
 
   for (int i = 0; i <= height; i++) {
+    if (i == 1) {
+      // The lines above the SNES screen draw with the state of its first line.
+      for (int line = 1 - ppu->extraTop; line <= 0; line++)
+        ppu_runTopLine(ppu, line);
+    }
     if (i == 128 && irq_flag) {
       zelda_ppu_write(BG3HOFS, selectfile_var8);
       zelda_ppu_write(BG3HOFS, selectfile_var8 >> 8);
@@ -211,8 +316,21 @@ void ZeldaDrawPpuFrame(uint8 *pixel_buffer, size_t pitch, uint32 render_flags) {
       }
     }
     ppu_runLine(g_zenv.ppu, i);
-    SimpleHdma_DoLine(&hdma_chans[0]);
-    SimpleHdma_DoLine(&hdma_chans[1]);
+    // The lines below the SNES screen draw with the state of its last line. The HDMA tables
+    // end there (the iris table leaves x = 0 open after it).
+    if (i < 224 || !zoom) {
+      SimpleHdma_DoLine(&hdma_chans[0]);
+      SimpleHdma_DoLine(&hdma_chans[1]);
+    }
+  }
+
+  if (cut) {
+    int w = 256 + 2 * g_zoom.side, h = 224 + g_zoom.top + g_zoom.bottom;
+    for (int y = 0; y < h; y++)
+      memcpy(view_buffer + y * view_pitch, pixel_buffer + (y + cut_y) * pitch + cut_x * sizeof(uint32), w * sizeof(uint32));
+    // The frame is the view again, for what draws on it after the PPU.
+    ppu->extraLeftRight = g_zoom.side;
+    ppu->frameShiftX = left - cut_x - g_zoom.side;
   }
 }
 
@@ -255,9 +373,22 @@ static void ClearOamBuffer() {  // 80841e
 }
 
 static void ZeldaRunGameLoop() {
+  // A modern-mode screen (like the item bar) can hold the game still.
+  // Then the module code does not run and the last frame stays on screen.
+  if (enhanced_features1 && Modern_HoldsGameLoop()) {
+    nmi_boolean = 0;
+    return;
+  }
+  if (enhanced_features1)
+    Modern_BeforeFrame();
   frame_counter++;
   ClearOamBuffer();
+  Seamless_OnOamCleared();
+  ZoomOam_Clear();
   Module_MainRouting();
+  if (enhanced_features1)
+    Modern_AfterFrame();
+  Vibration_AfterFrame();
   NMI_PrepareSprites();
   nmi_boolean = 0;
 }
@@ -387,7 +518,10 @@ void ZeldaReset(bool preserve_sram) {
   ZeldaRestoreMusicAfterLoad_Locked(true);
   ZeldaApuUnlock();
   EmuSynchronizeWholeState();
-
+  Seamless_OnStateLoaded();
+  Zoom_OnStateLoaded();
+  DetailedMap_OnStateLoaded();
+  Horse_SetState(NULL);
 }
 
 static void LoadSnesState(SaveLoadFunc *func, void *ctx) {
@@ -395,10 +529,15 @@ static void LoadSnesState(SaveLoadFunc *func, void *ctx) {
   ZeldaApuLock();
   InternalSaveLoad(func, ctx);
   memcpy(g_zenv.ram + 0x1DBA0, g_zenv.ram + 0x1b00, 224 * 2); // hdma table was moved
+  Seamless_OnStateLoaded();
+  Zoom_OnStateLoaded();
+  DetailedMap_OnStateLoaded();
+  Palette_OnStateLoaded();
 
   ZeldaRestoreMusicAfterLoad_Locked(false);
   ZeldaApuUnlock();
   EmuSynchronizeWholeState();
+  Horse_SetState(NULL);
 }
 
 static void SaveSnesState(SaveLoadFunc *func, void *ctx) {
@@ -423,7 +562,18 @@ typedef struct StateRecorder {
 
   ByteArray log;
   ByteArray base_snapshot;
+  // The horse at the base snapshot (src/horse.c): her state is not in the snapshot's RAM.
+  uint8 base_horse[kHorse_StateBytes];
 } StateRecorder;
+
+// With the key Horse, a snapshot file has this after the snapshots: the horse at the base
+// snapshot and at the saved one. A file without it loads as before, and the horse is then
+// where the save slot's file has her.
+enum { kStateExtra_Tag = 0x31455348 };  // "HSE1"
+typedef struct StateExtra {
+  uint32 tag;
+  uint8 base_horse[kHorse_StateBytes], horse[kHorse_StateBytes];
+} StateExtra;
 
 static StateRecorder state_recorder;
 
@@ -528,6 +678,13 @@ void StateRecorder_Load(StateRecorder *sr, FILE *f, bool replay_mode) {
     ByteArray_Destroy(&arr);
     assert(state.p == state.pend);
   }
+  StateExtra extra;
+  memset(sr->base_horse, 0, sizeof(sr->base_horse));
+  if ((g_wanted_zelda_features1 & kFeatures1_Horse) && fread(&extra, sizeof(extra), 1, f) == 1 &&
+      extra.tag == kStateExtra_Tag) {
+    memcpy(sr->base_horse, extra.base_horse, sizeof(sr->base_horse));
+    Horse_SetState(replay_mode ? extra.base_horse : extra.horse);
+  }
 }
 
 void StateRecorder_Save(StateRecorder *sr, FILE *f) {
@@ -554,6 +711,12 @@ void StateRecorder_Save(StateRecorder *sr, FILE *f) {
   fwrite(sr->log.data, 1, hdr[2], f);
   fwrite(sr->base_snapshot.data, 1, sr->base_snapshot.size, f);
   fwrite(arr.data, 1, arr.size, f);
+  if (g_wanted_zelda_features1 & kFeatures1_Horse) {
+    StateExtra extra = { kStateExtra_Tag };
+    memcpy(extra.base_horse, sr->base_horse, sizeof(extra.base_horse));
+    Horse_GetState(extra.horse);
+    fwrite(&extra, sizeof(extra), 1, f);
+  }
 
   ByteArray_Destroy(&arr);
 }
@@ -562,6 +725,7 @@ void StateRecorder_ClearKeyLog(StateRecorder *sr) {
   printf("Clearing key log!\n");
   sr->base_snapshot.size = 0;
   SaveSnesState(&saveFunc, &sr->base_snapshot);
+  Horse_GetState(sr->base_horse);
   ByteArray old_log = sr->log;
   int old_frames_since_last = sr->frames_since_last;
   memset(&sr->log, 0, sizeof(sr->log));
@@ -723,6 +887,19 @@ bool ZeldaRunFrame(int inputs) {
         EmuSyncMemoryRegion(&enhanced_features0, sizeof(enhanced_features0));
         StateRecorder_RecordPatchByte(&state_recorder, kRam_Features0, (uint8 *)&enhanced_features0, 4);
       }
+      if (enhanced_features1 != g_wanted_zelda_features1) {
+        enhanced_features1 = g_wanted_zelda_features1;
+        EmuSyncMemoryRegion(&enhanced_features1, sizeof(enhanced_features1));
+        StateRecorder_RecordPatchByte(&state_recorder, kRam_Features1, (uint8 *)&enhanced_features1, 4);
+      }
+      // The widescreen camera margin follows the side space of the screen, rounded up to
+      // 4 pixels. It is in RAM so that replays and snapshots keep it.
+      uint8 cam_margin = (enhanced_features1 & kFeatures1_WidescreenCamera) ? (g_zoom.native_side + 3) & ~3 : 0;
+      if (ow_cam_margin != cam_margin) {
+        ow_cam_margin = cam_margin;
+        EmuSyncMemoryRegion(&ow_cam_margin, 1);
+        StateRecorder_RecordPatchByte(&state_recorder, 0x662, &ow_cam_margin, 1);
+      }
     }
   }
 
@@ -739,7 +916,7 @@ bool ZeldaRunFrame(int inputs) {
     EmuSyncMemoryRegion(&g_ram[kRam_CrystalRotateCounter], 1);
   }
 
-  if (g_emu_runframe == NULL || enhanced_features0 != 0 || g_zenv.dialogue_flags) {
+  if (g_emu_runframe == NULL || enhanced_features0 != 0 || enhanced_features1 != 0 || g_zenv.dialogue_flags) {
     // can't compare against real impl when running with extra features.
     ZeldaRunFrameInternal(inputs, run_what);
   } else {
@@ -790,6 +967,19 @@ static const char *const kReferenceSaves[] = {
   "Chapter 12 - After Turtle Rock.sav",
   "Chapter 13 - After Ganon's Tower.sav",
 };
+
+// Ours: the iPad app starts the game again in the same process after its settings screen.
+// The machine goes through a reset, as at a new start, and keeps the game's state.
+void ZeldaResetKeepState(void) {
+  FILE *f = tmpfile();
+  if (!f)
+    return;
+  StateRecorder_Save(&state_recorder, f);
+  ZeldaReset(true);
+  rewind(f);
+  StateRecorder_Load(&state_recorder, f, false);
+  fclose(f);
+}
 
 void SaveLoadSlot(int cmd, int which) {
   char name[128];

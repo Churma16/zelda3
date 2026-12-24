@@ -73,7 +73,7 @@ void Overlord_SpawnBoulder() {  // 89b714
   int j = Sprite_SpawnDynamically(0, 0xc2, &info);
   if (j >= 0) {
     Sprite_SetX(j, BG2HOFS_copy2 + (GetRandomNumber() & 127) + 64);
-    Sprite_SetY(j, BG2VOFS_copy2 - 0x30);
+    Sprite_SetY(j, BG2VOFS_copy2 - 0x30 - Screen_RangeY());  // above the view
     sprite_floor[j] = 0;
     sprite_D[j] = 0;
     sprite_z[j] = 0;

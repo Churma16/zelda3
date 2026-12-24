@@ -18,6 +18,8 @@ body:
         - "Windows"
         - "Linux"
         - "Mac"
+        - "iPad"
+        - "Apple TV"
         - "Nintendo Switch"
     validations:
       required: true

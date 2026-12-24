@@ -34,6 +34,9 @@ enum {
   kKeys_ToggleRenderer,
   kKeys_VolumeUp,
   kKeys_VolumeDown,
+  kKeys_ViewZoomIn,
+  kKeys_ViewZoomOut,
+  kKeys_ViewZoomReset,
   kKeys_Total,
 };
 
@@ -68,6 +71,12 @@ typedef struct Config {
   bool disable_frame_delay;
   uint8 msuvolume;
   uint32 features0;
+  uint32 features1;
+  uint16 zoom_out;  // percent; 100 or less is off
+  bool select_zoom;  // hold Select and press L or R to zoom out or in
+  bool controller_vibration;  // the gamepad vibrates with what happens in the game
+  bool wide_title;  // the title screen's picture goes on at both sides of a wide screen
+  uint16 companion_api;  // the companion API's port on 127.0.0.1; 0 is off
 
   const char *link_graphics;
   char *memory_buffer;

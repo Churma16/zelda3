@@ -1,0 +1,149 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXFileReference section */
+		5B0000000000000000000004 /* Zelda3 Launcher.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Zelda3 Launcher.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		5B0000000000000000000002 = {
+			isa = PBXGroup;
+			children = (
+				5B0000000000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		5B0000000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				5B0000000000000000000004 /* Zelda3 Launcher.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		5B0000000000000000000005 /* Zelda3 Launcher */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5B0000000000000000000009 /* Build configuration list for PBXNativeTarget "Zelda3 Launcher" */;
+			buildPhases = (
+				5B0000000000000000000006 /* Copy the app that build-app.sh made */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "Zelda3 Launcher";
+			productName = "Zelda3 Launcher";
+			productReference = 5B0000000000000000000004 /* Zelda3 Launcher.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		5B0000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 2730;
+				TargetAttributes = {
+					5B0000000000000000000005 = {
+						CreatedOnToolsVersion = 27.3;
+					};
+				};
+			};
+			buildConfigurationList = 5B0000000000000000000007 /* Build configuration list for PBXProject "Zelda3Launcher" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 5B0000000000000000000002;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 5B0000000000000000000003 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				5B0000000000000000000005 /* Zelda3 Launcher */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		5B0000000000000000000006 /* Copy the app that build-app.sh made */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Copy the app that build-app.sh made";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -e\nmade=\"$SRCROOT/build/Zelda3 Launcher.app/Contents\"\nditto \"$made/MacOS\" \"$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH\"\nditto \"$made/Resources\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		5B0000000000000000000008 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
+		5B000000000000000000000A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Resources/Zelda3Launcher.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = U395FEYK68;
+				EXECUTABLE_NAME = Zelda3Launcher;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Resources/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.tenneytech.zelda3-launcher";
+				PRODUCT_NAME = "Zelda3 Launcher";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		5B0000000000000000000007 /* Build configuration list for PBXProject "Zelda3Launcher" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5B0000000000000000000008 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5B0000000000000000000009 /* Build configuration list for PBXNativeTarget "Zelda3 Launcher" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5B000000000000000000000A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 5B0000000000000000000001 /* Project object */;
+}

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- The other keys are INFOPLIST_KEY_ build settings in the project. These have none. -->
+	<!-- With LSSupportsOpeningDocumentsInPlace, this shows the game's folder in the Files app. -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<!-- The app's folder in iCloud Drive shows in the Files app as "Zelda3". The saves sync there. -->
+	<key>NSUbiquitousContainers</key>
+	<dict>
+		<key>iCloud.com.tenneytech.zelda3</key>
+		<dict>
+			<key>NSUbiquitousContainerIsDocumentScopePublic</key>
+			<true/>
+			<key>NSUbiquitousContainerName</key>
+			<string>Zelda3</string>
+			<key>NSUbiquitousContainerSupportedFolderLevels</key>
+			<string>Any</string>
+		</dict>
+	</dict>
+	<!-- iOS 27 needs the scene life cycle: see Zelda3/SceneDelegate.m. -->
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+		<key>UISceneConfigurations</key>
+		<dict>
+			<key>UIWindowSceneSessionRoleApplication</key>
+			<array>
+				<dict>
+					<key>UISceneConfigurationName</key>
+					<string>Default</string>
+					<key>UISceneDelegateClassName</key>
+					<string>Zelda3SceneDelegate</string>
+				</dict>
+			</array>
+		</dict>
+	</dict>
+</dict>
+</plist>

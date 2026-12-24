@@ -66,6 +66,7 @@ enum {
 };
 
 void SaveLoadSlot(int cmd, int which);
+void ZeldaResetKeepState(void);
 void ZeldaWriteSram();
 void ZeldaReadSram();
 

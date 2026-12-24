@@ -39,7 +39,7 @@ static const uint8 kLink_Move_Helper6_tab2[] = { 23, 23, 8, 8, 8, 23, 8, 23 };
 static const uint8 kLink_Move_Helper6_tab3[] = { 0, 15, 0, 15, 15, 15, 0, 0 };
 const uint8 kSwimmingTab1[4] = { 2, 0, 1, 0 };
 const uint8 kSwimmingTab2[2] = { 32, 8 };
-static PlayerHandlerFunc *const kPlayerHandlers[31] = {
+static PlayerHandlerFunc *const kPlayerHandlers[32] = {
   &LinkState_Default,
   &LinkState_Pits,
   &LinkState_Recoil,
@@ -71,6 +71,7 @@ static PlayerHandlerFunc *const kPlayerHandlers[31] = {
   &LinkState_TemporaryBunny,
   &LinkState_TreePull,
   &LinkState_SpinAttack,
+  &LinkState_Jump,  // ours (key Jump)
 };
 // forwards
 static const uint8 kLinkItem_MagicCosts[] = { 16, 8, 4, 32, 16, 8, 8, 4, 2, 8, 4, 2, 8, 4, 2, 16, 8, 4, 4, 2, 2, 8, 4, 2, 16, 8, 4 };
@@ -185,6 +186,8 @@ void Link_ControlHandler() {  // 87807f
 
 void LinkState_Default() {  // 878109
   CacheCameraPropertiesIfOutdoors();
+  if (Horse_LeapStep())
+    return;
   if (Link_HandleBunnyTransformation()) {
     if (link_player_handler_state == 23)
       PlayerHandler_17_Bunny();
@@ -1976,6 +1979,8 @@ void Link_HandleSwordCooldown() {  // 879ac2
 void Link_HandleYItem() {  // 879b0e
   if (button_b_frames && button_b_frames < 9)
     return;
+  if (Horse_BlocksItems())
+    return;
 
   uint8 item = current_item_y;
 
@@ -2057,6 +2062,8 @@ void Link_HandleYItem() {  // 879b0e
 
 void Link_HandleAPress() {  // 879baa
   flag_is_sprite_to_pick_up_cached = 0;
+  if (Horse_TakesAPress())
+    return;
   if (link_item_in_hand || (link_position_mode & 0x1f) || byte_7E0379)
     return;
 
@@ -2099,7 +2106,8 @@ void Link_HandleAPress() {  // 879baa
     }
     static const uint8 kAbilityBitmasks[] = { 0xE0, 0x40, 4, 0xE0, 0xE0, 0xE0, 0xE0, 0xE0 };
 attempt_action:
-    if (!(kAbilityBitmasks[action] & link_ability_flags)) {
+    // Nothing to do but the dash: the hop (key Jump) comes first.
+    if ((action == 2 && Jump_APressFoundNothing()) || !(kAbilityBitmasks[action] & link_ability_flags)) {
       bitfield_for_a_button = 0;
       return;
     }
@@ -2620,7 +2628,8 @@ void LinkItem_Flute() {  // 87a3db
     return;
   flute_countdown = 128;
   Ancilla_Sfx2_Near(19);
-  if (player_is_indoors || overworld_screen_index & 0x40 || main_module_index == 11)
+  // The Dark World has no bird, except with the key DarkWorldBird.
+  if (player_is_indoors || (overworld_screen_index & 0x40 && !DarkBird_CanFly()) || main_module_index == 11)
     return;
   int i = 4;
   do {
@@ -5753,7 +5762,7 @@ void Link_HandleVelocity() {  // 87e245
 
   static const uint8 kSpeedMod[27] = { 24, 16, 10, 24, 16, 8, 8, 4, 12, 16, 9, 25, 20, 13, 16, 8, 64, 42, 16, 8, 4, 2, 48, 24, 32, 21, 0 };
 
-  uint8 vel = link_speed_modifier + kSpeedMod[r0];
+  uint8 vel = Horse_RideSpeed(link_speed_modifier + kSpeedMod[r0]);
   if (link_direction & 3)
     link_actual_vel_x = (link_direction & 2) ? -vel : vel;
   if (link_direction & 0xC)
@@ -5939,6 +5948,13 @@ void Link_HandleMovingAnimation_FullLongEntry() {  // 87e6a6
 
   uint8 r0 = link_direction_last;
   uint8 y;
+  // Lock-on: Link keeps facing the enemy, also while he stands still.
+  if ((enhanced_features1 & kFeatures1_LockOn) && LockOn_Facing(&y)) {
+    link_direction_facing = y;
+    if (r0 == 0)
+      return;
+    goto bail;
+  }
   if (r0 == 0)
     return;
   if (link_flag_moving)
@@ -6129,6 +6145,7 @@ void HandleDoorTransitions() {  // 87e901
     }
   }
 
+  SeamDoorStart seam = SeamDoor_Remember();
   if (link_x_page_movement_delta) {
     some_animation_timer = 0;
     link_state_bits = 0;
@@ -6138,6 +6155,7 @@ void HandleDoorTransitions() {  // 87e901
       Dung_StartInterRoomTrans_Left_Plus();
     else
       HandleEdgeTransitionMovementEast_RightBy8();
+    SeamDoor_TryStart(&seam);
   } else if (link_y_page_movement_delta) {
     some_animation_timer = 0;
     link_state_bits = 0;
@@ -6147,6 +6165,7 @@ void HandleDoorTransitions() {  // 87e901
       Dungeon_StartInterRoomTrans_Up();
     else
       HandleEdgeTransitionMovementSouth_DownBy16();
+    SeamDoor_TryStart(&seam);
   }
 }
 

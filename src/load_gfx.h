@@ -92,6 +92,10 @@ void IrisSpotlight_close();
 void Spotlight_open();
 void SpotlightInternal(uint8 x, uint8 y);
 void IrisSpotlight_ConfigureTable();
+// While an iris runs: the shape that this frame's table draws, around Link. Its middle is at
+// (*x, *y) on the SNES screen, and it is *radius lines high above and below (and twice as
+// wide). For a frame that is bigger than the table reaches.
+bool IrisSpotlight_Shape(int *x, int *y, int *radius);
 void IrisSpotlight_ResetTable();
 uint16 IrisSpotlight_CalculateCircleValue(uint8 a);
 void AdjustWaterHDMAWindow();
@@ -144,6 +148,7 @@ void Palette_MiscSprite_Outdoors();
 void Palette_Load_DungeonMapSprite();
 void Palette_Load_LinkArmorAndGloves();
 void Palette_UpdateGlovesColor();
+void Palette_OnStateLoaded(void);
 void Palette_Load_DungeonMapBG();
 void Palette_Load_HUD();
 void Palette_Load_DungeonSet();

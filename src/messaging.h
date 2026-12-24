@@ -3,6 +3,11 @@
 
 const uint8 *GetDungmapFloorLayout();
 uint8 GetOtherDungmapInfo(int count);
+const uint8 *GetDungmapFloorRooms(void);
+void DungeonMap_GetFloors(int dung, int *below, int *above);
+int DungeonMap_RoomOnMap(int room);
+int DungeonMap_RoomQuadrants(int dung, int floor, int cell);
+bool DungeonMap_BossPlace(int dung, int *room, int *x, int *y);
 void DungMap_4();
 void Module_Messaging_6();
 void OverworldMap_SetupHdma();
@@ -131,3 +136,7 @@ void Death_PlayerSwoon();
 void Death_PrepFaint();
 void DisplaySelectMenu();
 bool DidPressButtonForMap();
+// The goals that the mode 7 map shows in a world: world pixel positions, the sprite
+// (character << 8 | flags; character 0 is the red X) and the small number character that a
+// crystal shows in turn with its icon (0 for none). Returns the count, up to 7.
+int WorldMap_GoalMarkers(int dark_world, uint16 *xs, uint16 *ys, uint16 *infos, uint8 *numbers);

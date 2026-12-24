@@ -9453,10 +9453,12 @@ void Cucco_SummonAvenger(int k) {  // 86a7d3
   sprite_C[j] = 1;
   uint8 t = GetRandomNumber();
   uint16 x = BG2HOFS_copy2, y = BG2VOFS_copy2;
+  // With zoom out it comes from the edge of the bigger view.
+  int xt = Zoom_Active() ? Screen_RangeX() : 0, yt = Screen_RangeY();
   if (t & 2)
-    x += t, y += kChicken_Avenger[t & 1];
+    x += t, y += kChicken_Avenger[t & 1] + ((t & 1) ? yt : -yt);
   else
-    y += t, x += kChicken_Avenger[t & 1];
+    y += t, x += kChicken_Avenger[t & 1] + ((t & 1) ? xt : -xt);
   Sprite_SetX(j, x);
   Sprite_SetY(j, y);
   Sprite_ApplySpeedTowardsLink(j, 32);

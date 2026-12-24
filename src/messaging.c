@@ -16,6 +16,8 @@
 #include "attract.h"
 #include "nmi.h"
 #include "assets.h"
+#include "modern_slot.h"
+#include "modern.h"
 
 static void WorldMap_AddSprite(int spr, uint8 big, uint8 flags, uint8 ch, uint16 x, uint16 y);
 static bool WorldMap_CalculateOamCoordinates(Point16U *pt);
@@ -228,6 +230,60 @@ const uint8 *GetDungmapFloorLayout() {
   return kDungMap_FloorLayout(cur_palace_index_x2 >> 1).ptr;
 }
 
+// Zoom out: the 25 rooms of the current floor on the dungeon map (0x0f is no room), or NULL
+// outside the dungeons.
+const uint8 *GetDungmapFloorRooms(void) {
+  if (cur_palace_index_x2 >= 2 * countof(kDungMap_Tab5))
+    return NULL;
+  MemBlk layout = kDungMap_FloorLayout(cur_palace_index_x2 >> 1);
+  int floor = (uint8)((kDungMap_Tab5[cur_palace_index_x2 >> 1] & 0xf) + dung_cur_floor);
+  return (floor + 1) * 25 <= (int)layout.size ? layout.ptr + floor * 25 : NULL;
+}
+
+// Modern mode (M-8 in docs/modern-tracker.md): the floors of dungeon |dung| on its map, how many
+// are below 1F and how many from 1F up.
+void DungeonMap_GetFloors(int dung, int *below, int *above) {
+  *below = kDungMap_Tab5[dung] & 0xf;
+  *above = kDungMap_Tab5[dung] >> 4 & 0xf;
+}
+
+// The room that the dungeon map shows for |room|: three rooms show as another one.
+int DungeonMap_RoomOnMap(int room) {
+  for (int i = 0; i != 3; i++) {
+    if (room == kDungMap_Tab21[i])
+      room = kDungMap_Tab22[i];
+  }
+  return room;
+}
+
+// The quadrants of the room in |cell| (0-24) of floor |floor| (0 is the lowest) that the map of
+// dungeon |dung| draws, in the bits of save_dung_info: 8 top left, 4 top right, 2 and 1 below.
+// The same tiles as DungeonMap_DrawSingleRowOfRooms.
+int DungeonMap_RoomQuadrants(int dung, int floor, int cell) {
+  const uint8 *layout = kDungMap_FloorLayout(dung).ptr;
+  uint8 v = layout[floor * 25 + cell];
+  if (v == 0xf)
+    return 0;
+  int count = 0;
+  for (int k = 0; layout[k] != v; k++)
+    count += (layout[k] != 0xf);
+  int tiles = kDungMap_Tiles(dung).ptr[count], quads = 0;
+  for (int q = 0; q < 4; q++)
+    quads |= (kDungMap_Tab23[tiles * 4 + q] != 0xB00) << (3 - q);
+  return quads;
+}
+
+// Where the map of dungeon |dung| shows its boss with the compass: the room, and the middle of
+// the icon in the room's pixels. The same places as DungeonMap_DrawBossIcon.
+bool DungeonMap_BossPlace(int dung, int *room, int *x, int *y) {
+  if (kDungMap_Tab28[dung] < 0)
+    return false;
+  uint16 xy = kDungMap_Tab37[dung];
+  *room = kDungMap_Tab25[dung];
+  *x = ((xy >> 8) + 4) * 32, *y = ((xy & 0xff) + 4) * 32;  // 16 map pixels per room
+  return true;
+}
+
 uint8 GetOtherDungmapInfo(int count) {
   const uint8 *p = kDungMap_Tiles(cur_palace_index_x2 >> 1).ptr;
   return p[count];
@@ -256,6 +312,7 @@ const uint8 *GetLightOverworldTilemap() {
 
 void SaveGameFile() {  // 80894a
   int offs = ((srm_var1 >> 1) - 1) * 0x500;
+  ModernFiles_OnSave();
   memcpy(g_zenv.sram + offs, save_dung_info, 0x500);
   memcpy(g_zenv.sram + offs + 0xf00, save_dung_info, 0x500);
   uint16 t = 0x5a5a;
@@ -265,6 +322,7 @@ void SaveGameFile() {  // 80894a
   WORD(g_zenv.sram[offs + 0x4fe]) = t;
   WORD(g_zenv.sram[offs + 0x4fe + 0xf00]) = t;
   ZeldaWriteSram();
+  ModernSlot_Save();
 }
 
 void TransferMode7Characters() {  // 80e399
@@ -853,6 +911,8 @@ void Death_Func15(bool count_as_death) {  // 89f50f
 
 void GameOver_AnimateChoiceFairy() {  // 89f67a
   SetOamPlain(&oam_buf[0x14], 0x34, kDeath_SprY0[subsubmodule_index], kDeath_SprChar0[frame_counter >> 3 & 1], 0x78, 2);
+  if (enhanced_features1 & kFeatures1_ZoomOut)
+    ZoomOam_Text(&oam_buf[0x14], 1);
 }
 
 void GameOver_InitializeRevivalFairy() {  // 89f6a4
@@ -922,6 +982,13 @@ void Module0E_0A_FluteMenu() {  // 8ab730
   case 1:
     birdtravel_var1[0] = 0;
     WorldMap_LoadLightWorldMap();
+    // The bird in the Dark World: its map shows that world. The tilemap goes up a frame later.
+    if (DarkBird_Trip())
+      overworld_map_state = 10;
+    break;
+  case 10:
+    WorldMap_LoadDarkWorldMap();
+    overworld_map_state = 2;
     break;
   case 2:
     WorldMap_LoadSpriteGFX();
@@ -956,7 +1023,17 @@ void Module0E_0A_FluteMenu() {  // 8ab730
 void FluteMenu_HandleSelection() {  // 8ab78b
   Point16U pt;
 
-  if (some_menu_ctr == 0) {
+  // Fast travel: the point chosen on the detailed map shows a moment, then the bird goes.
+  int fast = FastTravel_MenuPoint();
+  if (fast >= 0) {
+    birdtravel_var1[0] = fast;
+    if (some_menu_ctr == 0) {
+      FastTravel_MenuDone();
+      overworld_map_state++;
+      return;
+    }
+    some_menu_ctr--;
+  } else if (some_menu_ctr == 0) {
     if ((joypad1L_last | joypad1H_last) & 0xc0) {
 
       if (enhanced_features0 & kFeatures0_CancelBirdTravel)
@@ -968,15 +1045,17 @@ void FluteMenu_HandleSelection() {  // 8ab78b
   } else {
     some_menu_ctr--;
   }
-  if (filtered_joypad_H & 10) {
+  if (fast < 0 && filtered_joypad_H & 10) {
     birdtravel_var1[0]--;
     sound_effect_2 = 32;
   }
-  if (filtered_joypad_H & 5) {
+  if (fast < 0 && filtered_joypad_H & 5) {
     birdtravel_var1[0]++;
     sound_effect_2 = 32;
   }
   birdtravel_var1[0] = birdtravel_var1[0] & 7;
+  // The bird in the Dark World: only the open points.
+  birdtravel_var1[0] = DarkBird_MenuStep(birdtravel_var1[0], (filtered_joypad_H & 10) ? -1 : 1);
   if (frame_counter & 0x10 && WorldMap_CalculateOamCoordinates(&pt))
     WorldMap_AddSprite(16, 2, 0x3e, 0, pt.x - 4, pt.y - 4);
 
@@ -991,7 +1070,7 @@ void FluteMenu_HandleSelection() {  // 8ab78b
     bird_travel_y_hi[i] = kBirdTravel_y_hi[i];
     link_y_coord_spexit = kBirdTravel_y_hi[i] << 8 | kBirdTravel_y_lo[i];
 
-    if (WorldMap_CalculateOamCoordinates(&pt))
+    if (WorldMap_CalculateOamCoordinates(&pt) && DarkBird_MenuShows(i))
       WorldMap_AddSprite(i, 0, (i == birdtravel_var1[0]) ? 0x30 + (frame_counter & 6) : 0x32, kBirdTravel_tab1[i], pt.x, pt.y);
   }
   link_x_coord_spexit = xbak;
@@ -1146,7 +1225,7 @@ void WorldMap_Brighten() {  // 8abaaa
 }
 
 bool DidPressButtonForMap() {
-  if (hud_cur_item_x != 0)
+  if (Hud_XHoldsItem())
     return filtered_joypad_H & 0x20;  // select
   else
     return filtered_joypad_L & 0x40;  // x
@@ -1510,6 +1589,24 @@ static void WorldMap_AddSprite(int spr, uint8 big, uint8 flags, uint8 ch, uint16
   SetOamPlain(&oam_buf[spr], x, y, ch, flags, big);
 }
 
+int WorldMap_GoalMarkers(int dark_world, uint16 *xs, uint16 *ys, uint16 *infos, uint8 *numbers) {
+  static const uint16 *const kX[7] = { kOwMapCrystal0_x, kOwMapCrystal1_x, kOwMapCrystal2_x, kOwMapCrystal3_x, kOwMapCrystal4_x, kOwMapCrystal5_x, kOwMapCrystal6_x };
+  static const uint16 *const kY[7] = { kOwMapCrystal0_y, kOwMapCrystal1_y, kOwMapCrystal2_y, kOwMapCrystal3_y, kOwMapCrystal4_y, kOwMapCrystal5_y, kOwMapCrystal6_y };
+  static const uint16 *const kTab[7] = { kOwMapCrystal0_tab, kOwMapCrystal1_tab, kOwMapCrystal2_tab, kOwMapCrystal3_tab, kOwMapCrystal4_tab, kOwMapCrystal5_tab, kOwMapCrystal6_tab };
+  int k = savegame_map_icons_indicator, n = 0;
+  // The same tests as WorldMap_HandleSprites.
+  if (k >= 9 || save_ow_event_info[0x5b] & 0x20 || (((k >= 6) ^ dark_world) & 1))
+    return 0;
+  for (int i = 0; i < 7; i++) {
+    if ((i < 3 && OverworldMap_CheckForPendant(i)) || OverworldMap_CheckForCrystal(i) || sign16(kX[i][k]))
+      continue;
+    xs[n] = kX[i][k], ys[n] = kY[i][k], infos[n] = kTab[i][k];
+    numbers[n] = (kTab[i][k] >> 8) == 100 ? kOverworldMapData[6 - i] : 0;
+    n++;
+  }
+  return n;
+}
+
 bool OverworldMap_CheckForPendant(int k) {  // 8ac5a9
   return (savegame_map_icons_indicator == 3) && (link_which_pendants & kPendantBitMask[k]) != 0;
 }
@@ -1830,7 +1927,7 @@ void DungeonMap_HandleInputAndSprites() {  // 8ae954
 }
 
 static inline bool WantExitDungeonMap() {
-  if (hud_cur_item_x != 0)
+  if (Hud_XHoldsItem())
     return filtered_joypad_H & 0x20;  // Select
   else
     return filtered_joypad_L & 0x40;  // X
@@ -2263,6 +2360,11 @@ uint32 Text_DecodeCmd(uint8 a, const uint8 *src) {
 
 // Perform initial parsing of the string, expanding words, processing some commands, etc.
 void Text_LoadCharacterBuffer() {  // 8ec4e2
+  // A message of ours (src/earned.c). The game's own indexes are far below.
+  if (EarnedText_Load(dialogue_message_index, messaging_text_buffer)) {
+    dialogue_msg_read_pos = 0;
+    return;
+  }
   MemBlk dictionary = FindIndexInMemblk(g_zenv.dialogue_blk, 0);
   MemBlk dialogue = FindIndexInMemblk(g_zenv.dialogue_blk, 1);
   MemBlk text_str = FindIndexInMemblk(dialogue, dialogue_message_index);
@@ -2742,6 +2844,10 @@ bool RenderText_Draw_Scroll() {  // 8ecfe2
 void RenderText_SetDefaultWindowPosition() {  // 8ed280
   uint16 y = link_y_coord - BG2VOFS_copy2;
   int flag = (y < 0x78);
+  // Zoom out draws the text in the middle of the frame: count Link's lines from there.
+  int shift = Zoom_TextShiftY();
+  if (shift)
+    flag = ((int16)y - shift < 0x78);
   text_msgbox_topleft = kText_Positions[flag];
 }
 
@@ -2882,8 +2988,10 @@ void Death_PlayerSwoon() {  // 8ff5e3
   if (k != 13 || link_visibility_status == 12)
     return;
   uint8 y = link_y_coord + 16 - BG2VOFS_copy2;
-  uint8 x = link_x_coord + 7 - BG2HOFS_copy2;
-  SetOamPlain(&oam_buf[0x74], x, y, 0xaa, kDeath_SprFlags[link_is_on_lower_level] | 2, 2);
+  uint16 x = link_x_coord + 7 - BG2HOFS_copy2;
+  // With kFeatures1_LinkInSideSpace, Link can die in the side space of a wide screen.
+  uint8 big = 2 | ((enhanced_features1 & kFeatures1_LinkInSideSpace) ? x >> 8 & 1 : 0);
+  SetOamPlain(&oam_buf[0x74], x, y, 0xaa, kDeath_SprFlags[link_is_on_lower_level] | 2, big);
 }
 
 void Death_PrepFaint() {  // 8ffa6f

@@ -11,6 +11,7 @@
 #include "dungeon.h"
 #include "sprite_main.h"
 #include "assets.h"
+#include "modern.h"
 
 static const uint8 kAncilla_Pflags[68] = {
   0,    8,  0xc, 0x10, 0x10,    4, 0x10, 0x18,    8,    8,    8,    0, 0x14, 0, 0x10, 0x28,
@@ -357,6 +358,8 @@ static void Ancilla_SetOam(OamEnt *oam, uint16 x, uint16 y, uint8 charnum, uint8
   oam->charnum = charnum;
   oam->flags = flags;
   bytewise_extended_oam[oam - oam_buf] = big;
+  if (enhanced_features1 & kFeatures1_ZoomOut)
+    ZoomOam_Set(oam, x, y);
 }
 
 static void Ancilla_SetOam_Safe(OamEnt *oam, uint16 x, uint16 y, uint8 charnum, uint8 flags, uint8 big) {
@@ -372,6 +375,8 @@ static void Ancilla_SetOam_Safe(OamEnt *oam, uint16 x, uint16 y, uint8 charnum, 
   oam->charnum = charnum;
   oam->flags = flags;
   bytewise_extended_oam[oam - oam_buf] = big;
+  if (enhanced_features1 & kFeatures1_ZoomOut)
+    ZoomOam_Set(oam, x, y);
 }
 
 void Ancilla_Empty(int k) {
@@ -449,6 +454,14 @@ void AddDashingDustEx(uint8 a, uint8 y, uint8 flag) {
   }
 }
 
+// How far left of the camera the travel bird starts: just past the left edge of the view.
+// |zoom| false gives the place without zoom out, from where the bird's dive to drop Link off
+// is set up.
+static int TravelBird_Lead(bool zoom) {
+  int xt = (enhanced_features0 & kFeatures0_ExtendScreen64) ? 0x40 : 0;
+  return 16 + (zoom ? IntMax(Screen_RangeX(), xt) : xt);
+}
+
 void AddBirdCommon(int k) {
   ancilla_y_vel[k] = 0;
   ancilla_item_to_link[k] = 0;
@@ -457,9 +470,7 @@ void AddBirdCommon(int k) {
   ancilla_arr3[k] = 3;
   ancilla_K[k] = 0;
   ancilla_G[k] = 0;
-
-  int xt = (enhanced_features0 & kFeatures0_ExtendScreen64) ? 0x40 : 0;
-  Ancilla_SetXY(k, BG2HOFS_copy2 - 16 - xt, link_y_coord - 8);
+  Ancilla_SetXY(k, BG2HOFS_copy2 - TravelBird_Lead(true), link_y_coord - 8);
 }
 
 ProjectSpeedRet Bomb_ProjectSpeedTowardsPlayer(int k, uint16 x, uint16 y, uint8 vel) {  // 84eb63
@@ -661,8 +672,11 @@ void Bomb_CheckSpriteDamage(int k) {  // 888287
 void Ancilla_ExecuteAll() {  // 88832b
   for (int i = 9; i >= 0; i--) {
     cur_object_index = i;
-    if (ancilla_type[i])
+    if (ancilla_type[i]) {
+      ZoomOam_BeforeObject();
       Ancilla_ExecuteOne(ancilla_type[i], i);
+      ZoomOam_AfterObject(Ancilla_GetX(i) - BG2HOFS_copy2 + 8, Ancilla_GetY(i) - BG2VOFS_copy2 + 8);
+    }
   }
 }
 
@@ -1352,8 +1366,10 @@ bool Boomerang_ScreenEdge(int k) {  // 88924b
 void Boomerang_StopOffScreen(int k) {  // 8892ab
   uint16 x = Ancilla_GetX(k) + 8, y = Ancilla_GetY(k) + 8;
   if (x >= link_x_coord && x < (uint16)(link_x_coord + 16) &&
-      y >= link_y_coord && y < (uint16)(link_y_coord + 24))
+      y >= link_y_coord && y < (uint16)(link_y_coord + 24)) {
     Boomerang_Terminate(k);
+    Vibration_Tick(0xffff, 2);
+  }
 }
 
 void Boomerang_Terminate(int k) {  // 8892f5
@@ -4636,8 +4652,7 @@ void Ancilla27_Duck(int k) {  // 88dde8
     goto endif_1;
 
   if (ancilla_timer[k]) {
-    int xt = (enhanced_features0 & kFeatures0_ExtendScreen64) ? 0x40 : 0;
-    Ancilla_SetXY(k, BG2HOFS_copy2 - 16 - xt, link_y_coord - 8);
+    Ancilla_SetXY(k, BG2HOFS_copy2 - TravelBird_Lead(true), link_y_coord - 8);
     return;
   }
 
@@ -4647,8 +4662,13 @@ void Ancilla27_Duck(int k) {  // 88dde8
   }
 
   if (ancilla_L[k] || ancilla_step[k] && (flag_unk1++, true)) {
-    ancilla_z_vel[k]--;
-    Ancilla_MoveZ(k);
+    // With zoom out the bird that brings Link starts further left. It keeps its height until
+    // it reaches its normal start, and then dives as it does there.
+    if (!(ancilla_L[k] && Zoom_Active() &&
+          (int16)(Ancilla_GetX(k) - BG2HOFS_copy2) < -TravelBird_Lead(false))) {
+      ancilla_z_vel[k]--;
+      Ancilla_MoveZ(k);
+    }
   }
   Ancilla_MoveX(k);
 
@@ -4744,7 +4764,8 @@ endif_5:
   if (ancilla_step[k])
     AncillaDraw_Shadow(oam, 1, info.x - 7, info.y + 28, 0x30);
 
-  if (!sign16(info.x) && info.x >= 0x130) {
+  // It leaves the same distance past the right edge of the view.
+  if (!sign16(info.x) && info.x >= 0x130 + TravelBird_Lead(true) - TravelBird_Lead(false)) {
     ancilla_type[k] = 0;
     if (!ancilla_L[k] && ancilla_step[k]) {
       submodule_index = 10;
@@ -5533,6 +5554,8 @@ void GameOverText_Draw() {  // 88f5c4
   do {
     Ancilla_SetOam(oam + 0, Ancilla_GetX(k), 0x57, kGameOverText_Chars[k * 2 + 0], 0x3c, 0);
     Ancilla_SetOam(oam + 1, Ancilla_GetX(k), 0x5f, kGameOverText_Chars[k * 2 + 1], 0x3c, 0);
+    if (enhanced_features1 & kFeatures1_ZoomOut)
+      ZoomOam_Text(oam, 2);
   } while (oam += 2, --k >= 0);
 }
 
@@ -7100,10 +7123,11 @@ int DashTremor_TwiddleOffset(int k) {  // 8ffafe
 }
 
 void Ancilla_TerminateIfOffscreen(int j) {  // 8ffd52
-  int xt = (enhanced_features0 & kFeatures0_ExtendScreen64) ? 0x40 : 0;
-  uint16 x = Ancilla_GetX(j) - BG2HOFS_copy2 + xt;
-  uint16 y = Ancilla_GetY(j) - BG2VOFS_copy2;
-  if (x >= 244 + xt * 2 || y >= 240)
+  int xl, xr, yt, yb;
+  Screen_Range(&xl, &xr, &yt, &yb);
+  uint16 x = Ancilla_GetX(j) - BG2HOFS_copy2 + xl;
+  uint16 y = Ancilla_GetY(j) - BG2VOFS_copy2 + yt;
+  if (x >= 244 + xl + xr || y >= 240 + yt + yb)
     ancilla_type[j] = 0;
 }
 

@@ -501,6 +501,10 @@ void ZeldaRestoreMusicAfterLoad_Locked(bool is_reset) {
     if (g_msu_player.state)
       zelda_apu_write(APUI00, 0xf0);  // pause spc player
   }
+  // Ours: a save from a game with MSU music has the spc player paused. With no MSU music here,
+  // for example on another device, the spc player starts the song.
+  if (mp->state == kMsuState_Idle && g_apu_write.ports[APUI00 & 3] == 0xf0 && music_unk1 < 0xf0)
+    zelda_apu_write(APUI00, music_unk1);
   ZeldaResetApuQueue();
 }
 
@@ -519,6 +523,11 @@ void ZeldaSaveMusicStateToRam_Locked() {
 void ZeldaEnableMsu(uint8 enable) {
   g_msu_player.volume = 1.0f;
   g_msu_player.enabled = enable;
+  if (!enable) {
+    // Ours: the iPad app starts the game again in the same process, and a track can still play.
+    g_msu_player.state = kMsuState_Idle;
+    MsuPlayer_CloseFile(&g_msu_player);
+  }
   if (enable & kMsuEnabled_Opuz) {
     if (g_config.audio_freq != 48000)
       fprintf(stderr, "Warning: MSU Opuz requires: AudioFreq = 48000\n");

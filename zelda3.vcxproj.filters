@@ -178,6 +178,72 @@
     <ClCompile Include="src\hud.c">
       <Filter>Zelda</Filter>
     </ClCompile>
+    <ClCompile Include="src\item_bar.c">
+      <Filter>Zelda</Filter>
+    </ClCompile>
+    <ClCompile Include="src\modern.c">
+      <Filter>Zelda</Filter>
+    </ClCompile>
+    <ClCompile Include="src\seamless.c">
+      <Filter>Zelda</Filter>
+    </ClCompile>
+    <ClCompile Include="src\companion_api.c">
+      <Filter>Zelda</Filter>
+    </ClCompile>
+    <ClCompile Include="src\detailed_dungeon_map.c">
+      <Filter>Zelda</Filter>
+    </ClCompile>
+    <ClCompile Include="src\detailed_map.c">
+      <Filter>Zelda</Filter>
+    </ClCompile>
+    <ClCompile Include="src\earned.c">
+      <Filter>Zelda</Filter>
+    </ClCompile>
+    <ClCompile Include="src\extract.c">
+      <Filter>Zelda</Filter>
+    </ClCompile>
+    <ClCompile Include="src\extract_dungeon.c">
+      <Filter>Zelda</Filter>
+    </ClCompile>
+    <ClCompile Include="src\extract_overworld.c">
+      <Filter>Zelda</Filter>
+    </ClCompile>
+    <ClCompile Include="src\extract_text.c">
+      <Filter>Zelda</Filter>
+    </ClCompile>
+    <ClCompile Include="src\fast_travel.c">
+      <Filter>Zelda</Filter>
+    </ClCompile>
+    <ClCompile Include="src\horse.c">
+      <Filter>Zelda</Filter>
+    </ClCompile>
+    <ClCompile Include="src\jump.c">
+      <Filter>Zelda</Filter>
+    </ClCompile>
+    <ClCompile Include="src\lock_on.c">
+      <Filter>Zelda</Filter>
+    </ClCompile>
+    <ClCompile Include="src\modern_files.c">
+      <Filter>Zelda</Filter>
+    </ClCompile>
+    <ClCompile Include="src\modern_menu.c">
+      <Filter>Zelda</Filter>
+    </ClCompile>
+    <ClCompile Include="src\modern_slot.c">
+      <Filter>Zelda</Filter>
+    </ClCompile>
+    <ClCompile Include="src\secret_gem.c">
+      <Filter>Zelda</Filter>
+    </ClCompile>
+    <ClCompile Include="src\secrets.c">
+      <Filter>Zelda</Filter>
+    </ClCompile>
+    <ClCompile Include="src\title_sides.c">
+      <Filter>Zelda</Filter>
+    </ClCompile>
+    <ClCompile Include="src\vibration.c">
+      <Filter>Zelda</Filter>
+    </ClCompile>
     <ClCompile Include="src\load_gfx.c">
       <Filter>Zelda</Filter>
     </ClCompile>
@@ -375,10 +441,34 @@
     <ClInclude Include="src\features.h">
       <Filter>Zelda</Filter>
     </ClInclude>
+    <ClInclude Include="src\detailed_map.h">
+      <Filter>Zelda</Filter>
+    </ClInclude>
+    <ClInclude Include="src\extract.h">
+      <Filter>Zelda</Filter>
+    </ClInclude>
+    <ClInclude Include="src\horse_art.h">
+      <Filter>Zelda</Filter>
+    </ClInclude>
+    <ClInclude Include="src\modern_slot.h">
+      <Filter>Zelda</Filter>
+    </ClInclude>
+    <ClInclude Include="src\secrets.h">
+      <Filter>Zelda</Filter>
+    </ClInclude>
+    <ClInclude Include="src\title_sides.h">
+      <Filter>Zelda</Filter>
+    </ClInclude>
     <ClInclude Include="src\glsl_shader.h">
       <Filter>Zelda</Filter>
     </ClInclude>
     <ClInclude Include="src\hud.h">
+      <Filter>Zelda</Filter>
+    </ClInclude>
+    <ClInclude Include="src\modern.h">
+      <Filter>Zelda</Filter>
+    </ClInclude>
+    <ClInclude Include="src\seamless.h">
       <Filter>Zelda</Filter>
     </ClInclude>
     <ClInclude Include="src\load_gfx.h">

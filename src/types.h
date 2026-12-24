@@ -8,8 +8,13 @@
 // Build time config options
 enum {
   kEnableLargeScreen = 1,
-  // How much extra spacing to add on the sides
-  kPpuExtraLeftRight = kEnableLargeScreen ? 96 : 0,
+  // How much extra spacing to add on the sides (a 16:9 screen zoomed out to 200% needs 270)
+  // The widest side space of a view. The PPU draws up to kPpuExtraLeftRight on each side: a
+  // seamless door needs 256 pixels more, for a view that keeps its place while the camera jumps.
+  kPpuViewSideMax = kEnableLargeScreen ? 400 : 0,
+  kPpuExtraLeftRight = kEnableLargeScreen ? 656 : 0,
+  // How many lines to add above and below the SNES screen at most (zoom out, 200%)
+  kPpuExtraTopMax = kEnableLargeScreen ? 112 : 0,
 };
 
 typedef uint8_t uint8;

@@ -1,6 +1,7 @@
 #pragma once
 #include "types.h"
 #include "variables.h"
+#include "features.h"
 
 
 typedef struct PrepOamCoordsRet {
@@ -53,6 +54,8 @@ static inline void SetOamHelper0(OamEnt *oam, uint16 x, uint16 y, uint8 charnum,
   oam->charnum = charnum;
   oam->flags = flags;
   bytewise_extended_oam[oam - oam_buf] = big | (x >> 8 & 1);
+  if (enhanced_features1 & kFeatures1_ZoomOut)
+    ZoomOam_Set(oam, x, y);
 }
 
 static inline void SetOamHelper1(OamEnt *oam, uint16 x, uint8 y, uint8 charnum, uint8 flags, uint8 big) {
@@ -276,6 +279,7 @@ void Sprite_ActivateWhenProximal();
 void Sprite_ActivateWhenProximalBig();
 void Sprite_Overworld_ProximityMotivatedLoad(uint16 x, uint16 y);
 void Overworld_LoadProximaSpriteIfAlive(uint16 blk);
+int Overworld_AllocSprite(uint8 type);
 void SpriteExplode_SpawnEA(int k);
 void Sprite_KillFriends();
 void Garnish16_ThrownItemDebris(int k);

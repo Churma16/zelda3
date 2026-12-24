@@ -13,6 +13,7 @@
 #include "tile_detect.h"
 #include "sprite_main.h"
 #include "assets.h"
+#include "seamless.h"
 static const uint16 kOamGetBufferPos_Tab0[6] = {0x171, 0x201, 0x31, 0xc1, 0x141, 0x1d1};
 static const uint16 kOamGetBufferPos_Tab1[48] = {
    0x30,  0x50,  0x80,  0xb0,  0xe0, 0x110, 0x140, 0x170, 0x1d0, 0x1d4, 0x1dc, 0x1e0, 0x1e4, 0x1ec, 0x1f0, 0x1f8,
@@ -508,7 +509,6 @@ const uint8 kAbsorptionSfx[15] = {0xb, 0xa, 0xa, 0xa, 0xb, 0xb, 0xb, 0xb, 0xb, 0
 static const uint8 kBombsAbsorption[3] = {1, 4, 8};
 const uint8 kAbsorbBigKey[2] = {0x40, 0x20};
 static int AllocOverlord();
-static int Overworld_AllocSprite(uint8 type);
 uint16 Sprite_GetX(int k) {
   return sprite_x_lo[k] | sprite_x_hi[k] << 8;
 }
@@ -572,13 +572,31 @@ static int AllocOverlord() {
   return i;
 }
 
-static int Overworld_AllocSprite(uint8 type) {
+// Ours: people, tablets, statues and items. The sword cannot hurt them, and they are not the
+// traps with that bit (a rock that comes alive, a land mine).
+static bool Sprite_MustAppear(uint8 type) {
+  return (kSpriteInit_Flags3[type] & 0x40) && type != 0xd3 && type != 0xd4;
+}
+
+int Overworld_AllocSprite(uint8 type) {
   int i = (type == 0x58) ? 4 :
           (type == 0xd0) ? 5 :
           (type == 0xeb || type == 0x53 || type  == 0xf3) ? 14 : 13;
   for (; i >= 0; i--) {
     if (sprite_state[i] == 0 || sprite_type[i] == 0x41 && sprite_C[i] != 0)
       break;
+  }
+  // Ours: a zoomed view can have more sprites near it than there are slots. A person or a
+  // tablet must be there when Link comes, so the enemy farthest from him gives up its slot, as
+  // when it leaves the view.
+  if (i < 0 && Zoom_Active() && Sprite_MustAppear(type - 1)) {
+    for (int k = 13, far = 0; k >= 0; k--) {
+      int d = abs((int16)(Sprite_GetX(k) - link_x_coord)) + abs((int16)(Sprite_GetY(k) - link_y_coord));
+      if (d > far && sprite_state[k] == 9 && !Sprite_MustAppear(sprite_type[k]) && !(sprite_defl_bits[k] & 0x80))
+        i = k, far = d;
+    }
+    if (i >= 0)
+      Sprite_KillSelf(i);
   }
   return i;
 }
@@ -1140,7 +1158,11 @@ void Sprite_Main() {  // 868328
   archery_game_out_of_arrows = 0;
   for (int i = 15; i >= 0; i--) {
     cur_object_index = i;
+    Seamless_BeforeSprite(i);
+    ZoomOam_BeforeObject();
     Sprite_ExecuteSingle(i);
+    ZoomOam_AfterObject((int16)(Sprite_GetX(i) - BG2HOFS_copy2 + 8), (int16)(Sprite_GetY(i) - BG2VOFS_copy2 + 8));
+    Seamless_AfterSprite(i);
   }
   Garnish_ExecuteLowerSlots();
   byte_7E069E[0] = byte_7E069E[1] = 0;
@@ -1505,15 +1527,24 @@ void SpriteDraw_SingleLarge(int k) {  // 86dc10
   Sprite_PrepAndDrawSingleLargeNoPrep(k, &info);
 }
 
+// A zoomed view also shows the lines above and below the SNES screen. The entry |oam| is
+// hidden there by its y of 0xf0: it gets its full place, so that the PPU draws it.
+static void Sprite_ZoomOamSet(OamEnt *oam, uint16 x, uint16 y) {
+  if (enhanced_features1 & kFeatures1_ZoomOut)
+    ZoomOam_Set(oam, x, y);
+}
+
 void Sprite_PrepAndDrawSingleLargeNoPrep(int k, PrepOamCoordsRet *info) {  // 86dc13
   OamEnt *oam = GetOamCurPtr();
   oam->x = info->x;
-  if ((uint16)(info->y + 0x10) < 0x100) {
-    oam->y = info->y;
+  bool on_screen = (uint16)(info->y + 0x10) < 0x100;
+  if (on_screen || (enhanced_features1 & kFeatures1_ZoomOut)) {
+    oam->y = on_screen ? info->y : 0xf0;
     oam->charnum = kSprite_PrepAndDrawSingleLarge_Tab2[kSprite_PrepAndDrawSingleLarge_Tab1[sprite_type[k]] + sprite_graphics[k]];
     oam->flags = info->flags;
   }
   bytewise_extended_oam[oam - oam_buf] = 2 | ((info->x >= 256) ? 1: 0);
+  Sprite_ZoomOamSet(oam, info->x, info->y);
   if (sprite_flags3[k] & 0x10)
     SpriteDraw_Shadow(k, info);
 }
@@ -1525,13 +1556,16 @@ void SpriteDraw_Shadow_custom(int k, PrepOamCoordsRet *info, uint8 a) {  // 86dc
     return;
   y -= BG2VOFS_copy2;
   info->y = y;
-  if ((uint16)(y + 0x10) >= 0x100)
+  bool on_screen = (uint16)(y + 0x10) < 0x100;
+  if (!on_screen && !(enhanced_features1 & kFeatures1_ZoomOut))
     return;
   OamEnt *oam = GetOamCurPtr() + (sprite_flags2[k] & 0x1f);
   if (sprite_flags3[k] & 0x20) {
-    SetOamHelper1(oam, info->x, y + 1, 0x38, (info->flags & 0x30) | 8, 0);
+    SetOamHelper1(oam, info->x, on_screen ? y + 1 : 0xf0, 0x38, (info->flags & 0x30) | 8, 0);
+    Sprite_ZoomOamSet(oam, info->x, y + 1);
   } else {
-    SetOamHelper1(oam, info->x, y, 0x6c, (info->flags & 0x30) | 8, 2);
+    SetOamHelper1(oam, info->x, on_screen ? y : 0xf0, 0x6c, (info->flags & 0x30) | 8, 2);
+    Sprite_ZoomOamSet(oam, info->x, y);
   }
 }
 
@@ -1545,12 +1579,14 @@ void SpriteDraw_SingleSmall(int k) {  // 86dcef
     return;
   OamEnt *oam = GetOamCurPtr();
   oam->x = info.x;
-  if ((uint16)(info.y + 0x10) < 0x100) {
-    oam->y = info.y;
+  bool on_screen = (uint16)(info.y + 0x10) < 0x100;
+  if (on_screen || (enhanced_features1 & kFeatures1_ZoomOut)) {
+    oam->y = on_screen ? info.y : 0xf0;
     oam->charnum = kSprite_PrepAndDrawSingleLarge_Tab2[kSprite_PrepAndDrawSingleLarge_Tab1[sprite_type[k]] + sprite_graphics[k]];
     oam->flags = info.flags;
   }
   bytewise_extended_oam[oam - oam_buf] = 0 | (info.x >= 256);
+  Sprite_ZoomOamSet(oam, info.x, info.y);
   if (sprite_flags3[k] & 0x10)
     SpriteDraw_Shadow_custom(k, &info, 2);
 }
@@ -1841,10 +1877,11 @@ bool Sprite_PrepOamCoordOrDoubleRet(int k, PrepOamCoordsRet *ret) {  // 86e41e
   R2 = y - sprite_z[k];
   ret->flags = sprite_oam_flags[k] ^ sprite_obj_prio[k];
   ret->r4 = 0;
-  int xt = (enhanced_features0 & kFeatures0_ExtendScreen64) ? 0x40 : 0;
+  int xl, xr, yt, yb;
+  Screen_Range(&xl, &xr, &yt, &yb);
 
-  if ((uint16)(x + 0x40 + xt) >= (0x170 + xt * 2) ||
-      (uint16)(y + 0x40) >= 0x170 && !(sprite_flags4[k] & 0x20)) {
+  if ((uint16)(x + 0x40 + xl) >= (0x170 + xl + xr) ||
+      (uint16)(y + 0x40 + yt) >= 0x170 + yt + yb && !(sprite_flags4[k] & 0x20)) {
     sprite_pause[k]++;
     if (!(sprite_defl_bits[k] & 0x80))
       Sprite_KillSelf(k);
@@ -1971,8 +2008,8 @@ bool Sprite_CheckTileProperty(int k, int j) {  // 86e73c
   } else {
     x = cur_sprite_x + kSprite_Func5_X[j];
     y = cur_sprite_y + kSprite_Func5_Y[j];
-    in_bounds = (uint16)(x - sprcoll_x_base) < sprcoll_x_size &&
-                (uint16)(y - sprcoll_y_base) < sprcoll_y_size;
+    in_bounds = ((uint16)(x - sprcoll_x_base) < sprcoll_x_size &&
+                 (uint16)(y - sprcoll_y_base) < sprcoll_y_size) || Seamless_SpriteTileOpen(x, y);
   }
   if (!in_bounds) {
     if (sprite_flags2[k] & 0x40) {
@@ -2209,7 +2246,7 @@ void Guard_ParrySwordAttacks(int k) {  // 86eb5e
     return;
   SpriteHitBox hb;
   Sprite_DoHitBoxesFast(k, &hb);
-  if (link_position_mode & 0x10 || player_oam_y_offset == 0x80) {
+  if (link_position_mode & 0x10 || (player_oam_y_offset == 0x80 && !Horse_Charges())) {
     Sprite_AttemptDamageToLinkWithCollisionCheck(k);
     return;
   }
@@ -2294,6 +2331,8 @@ void Sprite_ApplyCalculatedDamage(int k, int a) {  // 86ed89
   if ((sprite_flags3[k] & 0x40) || sprite_type[k] >= 0xD8)
     return;
   uint8 dmg = kEnemyDamages[damage_type_determiner * 8 | enemy_damage_data[sprite_type[k] * 16 | damage_type_determiner]];
+  if (a == 0x9d)  // ours (key JumpAttack): a sword hit, from Sprite_CalculateSwordDamage
+    dmg = Jump_SwordDamage(dmg);
   Sprite_GiveDamage(k, dmg, a);
 }
 
@@ -2540,6 +2579,8 @@ bool Sprite_CheckDamageToLink_same_layer(int k) {  // 86f154
 
 bool Sprite_CheckDamageToLink_ignore_layer(int k) {  // 86f15c
   uint8 carry, t;
+  if (Jump_AboveSprite(k))
+    return false;
   if (sprite_flags4[k]) {
     SpriteHitBox hitbox;
     Link_SetupHitBox(&hitbox);
@@ -2637,7 +2678,7 @@ bool Sprite_ReturnIfLiftedPermissive(int k) {  // 86f257
 }
 
 uint8 Sprite_CheckDamageFromLink(int k) {  // 86f2b4
-  if (sprite_hit_timer[k] & 0x80 || sprite_floor[k] != link_is_on_lower_level || player_oam_y_offset == 0x80)
+  if (sprite_hit_timer[k] & 0x80 || sprite_floor[k] != link_is_on_lower_level || (player_oam_y_offset == 0x80 && !Horse_Charges()))
     return 0;
 
   SpriteHitBox hb;
@@ -2735,7 +2776,7 @@ void Sprite_AttemptDamageToLinkPlusRecoil(int k) {  // 86f3db
 }
 
 void Player_SetupActionHitBox(SpriteHitBox *hb) {  // 86f5e0
-  if (link_is_running) {
+  if (link_is_running || Horse_Charges()) {
     int j = link_direction_facing >> 1;
     int x = link_x_coord + (kPlayerActionBoxRun_XLo[j] | kPlayerActionBoxRun_XHi[j] << 8);
     int y = link_y_coord + (kPlayerActionBoxRun_YLo[j] | kPlayerActionBoxRun_YHi[j] << 8);
@@ -3135,8 +3176,13 @@ void Sprite_CorrectOamEntries(int k, int n, uint8 islarge) {  // 86febc
     uint16 y = spr_y + (int8)(oam->y - scrolly);
     uint8 ext = sign8(islarge) ? (*extp & 2) : islarge;
     *extp = ext + ((uint16)(x - BG2HOFS_copy2) >= 0x100);
-    if ((uint16)(y + 0x10 - BG2VOFS_copy2) >= 0x100)
+    if ((uint16)(y + 0x10 - BG2VOFS_copy2) >= 0x100) {
+      // An entry that was hidden before stays as it is.
+      bool was_shown = oam->y != 0xf0;
       oam->y = 0xf0;
+      if (was_shown)
+        Sprite_ZoomOamSet(oam, x - BG2HOFS_copy2, y - BG2VOFS_copy2);
+    }
   } while (oam++, extp++, --n >= 0);
 }
 
@@ -3273,7 +3319,20 @@ void Garnish_ExecuteLowerSlots() {  // 89b097
   }
 }
 
+static void Garnish_ExecuteSingleInner(int k);
+
 void Garnish_ExecuteSingle(int k) {  // 89b0b6
+  if (garnish_type[k] == 0) {
+    cur_object_index = k;
+    return;
+  }
+  ZoomOam_BeforeObject();
+  Garnish_ExecuteSingleInner(k);
+  uint16 x = garnish_x_lo[k] | garnish_x_hi[k] << 8, y = garnish_y_lo[k] | garnish_y_hi[k] << 8;
+  ZoomOam_AfterObject((int16)(x - BG2HOFS_copy2 + 8), (int16)(y - BG2VOFS_copy2 + 8));
+}
+
+static void Garnish_ExecuteSingleInner(int k) {
   cur_object_index = k;
   uint8 type = garnish_type[k];
   if (type == 0)
@@ -3742,9 +3801,10 @@ void Sprite_ActivateAllProxima() {  // 89c55e
   uint8 bak1 = byte_7E069E[1];
   byte_7E069E[1] = 0xff;
 
-  int xt = (enhanced_features0 & kFeatures0_ExtendScreen64) ? 0x40 : 0;
+  int xt = Screen_RangeX();
   BG2HOFS_copy2 -= xt;
-  for (int i = 21 + (xt >> 3); i >= 0; i--) {
+  // A zoomed view also needs the columns on its right.
+  for (int i = (Zoom_Active() ? 17 + xt * 3 / 16 : 21 + (xt >> 3)); i >= 0; i--) {
     Sprite_ActivateWhenProximal();
     BG2HOFS_copy2 += 16;
   }
@@ -3767,19 +3827,19 @@ void Sprite_ProximityActivation() {  // 89c58f
 
 void Sprite_ActivateWhenProximal() {  // 89c5bb
   if (byte_7E069E[1]) {
-    int xt = (enhanced_features0 & kFeatures0_ExtendScreen64) ? 0x40 : 0;
+    int xt = Screen_RangeX(), yt = Screen_RangeY();
     uint16 x = BG2HOFS_copy2 + (sign8(byte_7E069E[1]) ? -0x10 - xt : 0x110 + xt);
-    uint16 y = BG2VOFS_copy2 - 0x30;
-    for (int i = 21; i >= 0; i--, y += 16)
+    uint16 y = BG2VOFS_copy2 - 0x30 - yt;
+    for (int i = 21 + (yt >> 3); i >= 0; i--, y += 16)
       Sprite_Overworld_ProximityMotivatedLoad(x, y);
   }
 }
 
 void Sprite_ActivateWhenProximalBig() {  // 89c5fa
   if (byte_7E069E[0]) {
-    int xt = (enhanced_features0 & kFeatures0_ExtendScreen64) ? 0x40 : 0;
+    int xt = Screen_RangeX(), yt = Screen_RangeY();
     uint16 x = BG2HOFS_copy2 - 0x30 - xt;
-    uint16 y = BG2VOFS_copy2 + (sign8(byte_7E069E[0]) ? -0x10 : 0x110);
+    uint16 y = BG2VOFS_copy2 + (sign8(byte_7E069E[0]) ? -0x10 - yt : 0x110 + yt);
     for (int i = 21 + (xt >> 3); i >= 0; i--, x += 16)
       Sprite_Overworld_ProximityMotivatedLoad(x, y);
   }
@@ -3788,8 +3848,10 @@ void Sprite_ActivateWhenProximalBig() {  // 89c5fa
 void Sprite_Overworld_ProximityMotivatedLoad(uint16 x, uint16 y) {  // 89c6f5
   uint16 xt = (uint16)(x - sprcoll_x_base);
   uint16 yt = (uint16)(y - sprcoll_y_base);
-  if (xt >= sprcoll_x_size || yt >= sprcoll_y_size)
+  if (xt >= sprcoll_x_size || yt >= sprcoll_y_size) {
+    Seamless_LoadNeighborSprite(x, y);
     return;
+  }
 
   uint8 r1 = (yt >> 8) * 4 | (xt >> 8);
   uint8 r0 = y & 0xf0 | x >> 4 & 0xf;
@@ -3956,7 +4018,7 @@ void Sprite_KillSelf(int k) {  // 89f1f8
 
   uint8 *loadedp = &g_ram[addr + 0x10000];
 
-  if (blk < 0xffff)
+  if (blk < 0xffff && !Seamless_SpriteIsForeign(k))
     *loadedp &= ~loadedmask;
   if (!player_is_indoors)
     sprite_N_word[k] = 0xffff;
@@ -3974,7 +4036,9 @@ void SpritePrep_LoadProperties(int k) {  // 8db818
   sprite_defl_bits[k] = kSpriteInit_DeflBits[j];
   sprite_bump_damage[k] = kSpriteInit_BumpDamage[j];
   sprite_flags[k] = kSpriteInit_Flags[j];
+  uint8 old_room = sprite_room[k];
   sprite_room[k] = player_is_indoors ? dungeon_room_index2 : overworld_area_index;
+  Seamless_OnSpritePrep(k, old_room);
   sprite_flags3[k] = kSpriteInit_Flags3[j];
   sprite_oam_flags[k] = kSpriteInit_Flags3[j] & 0xf;
 }
@@ -4261,6 +4325,7 @@ int Sprite_SpawnDynamicallyEx(int k, uint8 what, SpriteSpawnInfo *info, int j) {
       sprite_D[j] = sprite_D[k];
       sprite_die_action[j] = 0;
       sprite_subtype[j] = 0;
+      Seamless_OnSpriteSpawned(k, j);
       break;
     }
   } while (--j >= 0);

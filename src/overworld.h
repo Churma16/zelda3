@@ -4,6 +4,7 @@
 
 const uint8 *GetMap8toTileAttr();
 const uint16 *GetMap16toMap8Table();
+uint8 Overworld_GetAreaHead(int i);
 bool LookupInOwEntranceTab(uint16 r0, uint16 r2);
 int LookupInOwEntranceTab2(uint16 pos);
 bool CanEnterWithTagalong(int e);

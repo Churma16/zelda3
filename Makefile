@@ -25,9 +25,11 @@ $(RES): src/platform/win32/zelda3.rc
 	@echo "Generating Windows resources"
 	@$(WINDRES) $< -O coff -o $@
 
-zelda3_assets.dat:
+# The game builds its assets from zelda3.sfc (src/extract.c). The Python tool in assets/
+# makes the same file: $(PYTHON) assets/restool.py --extract-from-rom
+zelda3_assets.dat: | $(TARGET_EXEC)
 	@echo "Extracting game resources"
-	$(PYTHON) assets/restool.py --extract-from-rom
+	./$(TARGET_EXEC) --extract-assets
 
 clean: clean_obj clean_gen
 clean_obj:

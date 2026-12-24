@@ -11,6 +11,7 @@ enum {
   kKeyMod_Alt = 0x400,
   kKeyMod_Shift = 0x800,
   kKeyMod_Ctrl = 0x1000,
+  kKeyMod_Gui = 0x2000,  // Cmd on a Mac
 };
 
 Config g_config;
@@ -20,6 +21,12 @@ Config g_config;
 #define S(x) REMAP_SDL_KEYCODE(x) | kKeyMod_Shift
 #define A(x) REMAP_SDL_KEYCODE(x) | kKeyMod_Alt
 #define C(x) REMAP_SDL_KEYCODE(x) | kKeyMod_Ctrl
+// The zoom keys: Cmd on a Mac, Ctrl elsewhere.
+#ifdef __APPLE__
+#define Z(x) REMAP_SDL_KEYCODE(x) | kKeyMod_Gui
+#else
+#define Z(x) REMAP_SDL_KEYCODE(x) | kKeyMod_Ctrl
+#endif
 #define N 0
 static const uint16 kDefaultKbdControls[kKeys_Total] = {
   0,
@@ -39,11 +46,14 @@ static const uint16 kDefaultKbdControls[kKeys_Total] = {
   _(SDLK_w), _(SDLK_o), S(SDLK_w), C(SDLK_e),
   // ClearKeyLog, StopReplay, Fullscreen, Reset, Pause, PauseDimmed, Turbo, ReplayTurbo, WindowBigger, WindowSmaller, DisplayPerf, ToggleRenderer
   _(SDLK_k), _(SDLK_l), A(SDLK_RETURN), C(SDLK_r), S(SDLK_p), _(SDLK_p), _(SDLK_TAB), _(SDLK_t), N, N, _(SDLK_f), _(SDLK_r),
+  // VolumeUp, VolumeDown, ViewZoomIn, ViewZoomOut, ViewZoomReset
+  N, N, Z(SDLK_EQUALS), Z(SDLK_MINUS), Z(SDLK_0),
 };
 #undef _
 #undef A
 #undef C
 #undef S
+#undef Z
 #undef N
 
 typedef struct KeyNameId {
@@ -59,6 +69,7 @@ static const KeyNameId kKeyNameId[] = {
   S(CheatLife), S(CheatKeys), S(CheatEquipment), S(CheatWalkThroughWalls),
   S(ClearKeyLog), S(StopReplay), S(Fullscreen), S(Reset),
   S(Pause), S(PauseDimmed), S(Turbo), S(ReplayTurbo), S(WindowBigger), S(WindowSmaller), S(VolumeUp), S(VolumeDown), S(DisplayPerf), S(ToggleRenderer),
+  S(ViewZoomIn), S(ViewZoomOut), S(ViewZoomReset),
 };
 #undef S
 #undef M
@@ -116,8 +127,15 @@ int FindCmdForSdlKey(SDL_Keycode code, SDL_Keymod mod) {
     key |= mod & KMOD_CTRL ? kKeyMod_Ctrl : 0;
   if (code != SDLK_LSHIFT && code != SDLK_RSHIFT)
     key |= mod & KMOD_SHIFT ? kKeyMod_Shift : 0;
+  if (code != SDLK_LGUI && code != SDLK_RGUI)
+    key |= mod & KMOD_GUI ? kKeyMod_Gui : 0;
   key |= REMAP_SDL_KEYCODE(code);
-  return KeyMapHash_Find(key);
+  int cmd = KeyMapHash_Find(key);
+  // Cmd+Shift+= is the Cmd++ of a Mac: a Cmd key with Shift and no binding of its own is the
+  // Cmd key without Shift.
+  if (cmd == 0 && (key & kKeyMod_Gui) && (key & kKeyMod_Shift))
+    cmd = KeyMapHash_Find(key & ~kKeyMod_Shift);
+  return cmd;
 }
 
 static void ParseKeyArray(char *value, int cmd, int size) {
@@ -134,6 +152,8 @@ static void ParseKeyArray(char *value, int cmd, int size) {
         key_with_mod |= kKeyMod_Ctrl, s += 5;
       } else if (StringStartsWithNoCase(s, "Alt+")) {
         key_with_mod |= kKeyMod_Alt, s += 4;
+      } else if (StringStartsWithNoCase(s, "Cmd+") || StringStartsWithNoCase(s, "Gui+")) {
+        key_with_mod |= kKeyMod_Gui, s += 4;
       } else {
         break;
       }
@@ -475,6 +495,59 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
       return ParseBoolBit(value, &g_config.features0, kFeatures0_GameChangingBugFixes);
     } else if (StringEqualsNoCase(key, "CancelBirdTravel")) {
       return ParseBoolBit(value, &g_config.features0, kFeatures0_CancelBirdTravel);
+    } else if (StringEqualsNoCase(key, "ItemBar")) {
+      return ParseBoolBit(value, &g_config.features1, kFeatures1_ItemBar);
+    } else if (StringEqualsNoCase(key, "WidescreenCamera")) {
+      return ParseBoolBit(value, &g_config.features1, kFeatures1_WidescreenCamera);
+    } else if (StringEqualsNoCase(key, "WidescreenHud")) {
+      return ParseBoolBit(value, &g_config.features1, kFeatures1_WidescreenHud);
+    } else if (StringEqualsNoCase(key, "SeamlessOverworld")) {
+      return ParseBoolBit(value, &g_config.features1, kFeatures1_SeamlessOverworld);
+    } else if (StringEqualsNoCase(key, "SecretDetector")) {
+      return ParseBoolBit(value, &g_config.features1, kFeatures1_SecretDetector);
+    } else if (StringEqualsNoCase(key, "DetailedMap")) {
+      return ParseBoolBit(value, &g_config.features1, kFeatures1_DetailedMap);
+    } else if (StringEqualsNoCase(key, "MapAllSecrets")) {
+      return ParseBoolBit(value, &g_config.features1, kFeatures1_MapAllSecrets);
+    } else if (StringEqualsNoCase(key, "LockOn")) {
+      return ParseBoolBit(value, &g_config.features1, kFeatures1_LockOn);
+    } else if (StringEqualsNoCase(key, "LockOnToggle")) {
+      return ParseBoolBit(value, &g_config.features1, kFeatures1_LockOnToggle);
+    } else if (StringEqualsNoCase(key, "MinimalHud")) {
+      return ParseBoolBit(value, &g_config.features1, kFeatures1_MinimalHud);
+    } else if (StringEqualsNoCase(key, "Jump")) {
+      return ParseBoolBit(value, &g_config.features1, kFeatures1_Jump);
+    } else if (StringEqualsNoCase(key, "JumpAttack")) {
+      return ParseBoolBit(value, &g_config.features1, kFeatures1_JumpAttack);
+    } else if (StringEqualsNoCase(key, "ModernMenu")) {
+      return ParseBoolBit(value, &g_config.features1, kFeatures1_ModernMenu);
+    } else if (StringEqualsNoCase(key, "FastTravel")) {
+      return ParseBoolBit(value, &g_config.features1, kFeatures1_FastTravel);
+    } else if (StringEqualsNoCase(key, "DarkWorldBird")) {
+      return ParseBoolBit(value, &g_config.features1, kFeatures1_DarkWorldBird);
+    } else if (StringEqualsNoCase(key, "Horse")) {
+      return ParseBoolBit(value, &g_config.features1, kFeatures1_Horse);
+    } else if (StringEqualsNoCase(key, "ZoomOut")) {
+      char *end;
+      long v = strtol(value, &end, 10);
+      if (end == value)
+        return false;
+      g_config.zoom_out = v < 100 ? 100 : v > 200 ? 200 : v;
+      g_config.features1 = g_config.features1 & ~kFeatures1_ZoomOut | (v > 100 ? kFeatures1_ZoomOut : 0);
+      return true;
+    } else if (StringEqualsNoCase(key, "SelectZoom")) {
+      return ParseBool(value, &g_config.select_zoom);
+    } else if (StringEqualsNoCase(key, "ControllerVibration")) {
+      return ParseBool(value, &g_config.controller_vibration);
+    } else if (StringEqualsNoCase(key, "WideTitleScreen")) {
+      return ParseBool(value, &g_config.wide_title);
+    } else if (StringEqualsNoCase(key, "CompanionApi")) {
+      char *end;
+      long v = strtol(value, &end, 10);
+      if (end == value || v < 0 || v > 65535)
+        return false;
+      g_config.companion_api = (uint16)v;
+      return true;
     }
   }
   return false;
@@ -517,6 +590,13 @@ static bool ParseOneConfigFile(const char *filename, int depth) {
 }
 
 void ParseConfigFile(const char *filename) {
+  // Ours: the iPad app parses again after its settings screen. Nothing of the last parse stays.
+  memset(&g_config, 0, sizeof(g_config));
+  memset(keymap_hash_first, 0, sizeof(keymap_hash_first));
+  memset(has_keynameid, 0, sizeof(has_keynameid));
+  memset(joymap_first, 0, sizeof(joymap_first));
+  keymap_hash_size = joymap_size = 0;
+  has_joypad_controls = false;
   g_config.msuvolume = 100;  // default msu volume, 100%
 
   if (filename != NULL || !ParseOneConfigFile("zelda3.user.ini", 0)) {

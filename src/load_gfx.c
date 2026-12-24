@@ -6,6 +6,7 @@
 #include "player.h"
 #include "sprite.h"
 #include "assets.h"
+#include "seamless.h"
 
 // Allow this to be overwritten
 uint16 kGlovesColor[2] = {0x52f6, 0x376};
@@ -1446,11 +1447,26 @@ void SpotlightInternal(uint8 x, uint8 y) {  // 80f29d
   INIDISP_copy = 0xf;
 }
 
+// The widescreen camera lets Link stand in the side space of a wide screen, out of reach of the
+// 8-bit window of the iris. Center the window on Link, as far as the side space with map
+// allows. ConfigurePpuSideSpace gives the shift to the PPU (SW-9 in docs/modern-tracker.md).
+static int IrisSpotlight_WideShift() {
+  if (!ow_cam_margin || player_is_indoors)
+    return 0;
+  int left = BG2HOFS_copy2 - ow_scroll_vars0.xstart, right = ow_scroll_vars0.xend - BG2HOFS_copy2;
+  int top = 0, bottom = 0;
+  Seamless_AdjustSideSpace(&left, &right, &top, &bottom);
+  int x = (int16)(link_x_coord - BG2HOFS_copy2 + 8) - 128;
+  int lo = -IntMin(IntMax(left, 0), ow_cam_margin), hi = IntMin(IntMax(right, 0), ow_cam_margin);
+  ow_iris_shift = IntMax(IntMin(x, hi), lo);
+  return ow_iris_shift;
+}
+
 void IrisSpotlight_ConfigureTable() {  // 80f312
   uint16 r14 = link_y_coord - BG2VOFS_copy2 + 12;
   spotlight_y_lower = r14 - spotlight_var1;
   spotlight_y_upper = r14 + spotlight_var1;
-  spotlight_var3 = link_x_coord - BG2HOFS_copy2 + 8;
+  spotlight_var3 = link_x_coord - BG2HOFS_copy2 + 8 - IrisSpotlight_WideShift();
   spotlight_var4 = spotlight_var1;
   uint16 r6 = r14 * 2;
   if (r6 < 224)
@@ -1482,6 +1498,8 @@ void IrisSpotlight_ConfigureTable() {  // 80f312
 
   if (spotlight_var1 != kSpotlight_goal[spotlight_var2 >> 1])
     return;
+  if (ow_cam_margin)
+    ow_iris_shift = 0;
 
   if (!spotlight_var2) {
     INIDISP_copy = 0x80;
@@ -1500,6 +1518,16 @@ void IrisSpotlight_ConfigureTable() {  // 80f312
   main_module_index = saved_module_for_menu;
   if (main_module_index == 6)
     Sprite_ResetAll();
+}
+
+bool IrisSpotlight_Shape(int *x, int *y, int *radius) {
+  if (W12SEL_copy != 0x33 || !(HDMAEN_copy & 0x80))
+    return false;
+  *x = (int16)(link_x_coord - BG2HOFS_copy2 + 8);
+  *y = (int16)(link_y_coord - BG2VOFS_copy2 + 12);
+  // IrisSpotlight_ConfigureTable made the table, then took the step to the next radius.
+  *radius = spotlight_var1 - kSpotlight_delta_size[spotlight_var2 >> 1];
+  return true;
 }
 
 void IrisSpotlight_ResetTable() {  // 80f427
@@ -2064,6 +2092,26 @@ void Palette_UpdateGlovesColor() {  // 9bee1b
   if (link_item_gloves)
     main_palette_buffer[0xfd] = aux_palette_buffer[0xfd] = kGlovesColor[link_item_gloves - 1];
   flag_update_cgram_in_nmi += 1;
+}
+
+// Ours: a loaded state can have the colors of another Link sprite (LinkGraphics): the player
+// chose a new sprite, or the save comes from another device. In plain play, with no fade or
+// flash on his colors, this puts in the ones of the sprite that is on now.
+void Palette_OnStateLoaded(void) {
+  uint16 pal[15];
+  uint16 *main = &main_palette_buffer[palette_swap_flag ? 0x81 : 0xf1];
+  uint16 *aux = &aux_palette_buffer[palette_swap_flag ? 0x81 : 0xf1];
+  bool plays = (main_module_index == 7 || main_module_index == 9) && submodule_index == 0;
+  if (!(plays || (main_module_index == 14 && detailmap_state)) || link_electrocute_on_touch || memcmp(main, aux, sizeof(pal)))
+    return;
+  memcpy(pal, kPalette_ArmorAndGloves + (link_is_bunny_mirror ? 3 : link_armor) * 15, sizeof(pal));
+  if (link_item_gloves && !link_is_bunny_mirror)
+    pal[12] = kGlovesColor[link_item_gloves - 1];
+  if (!memcmp(main, pal, sizeof(pal)))
+    return;
+  memcpy(main, pal, sizeof(pal));
+  memcpy(aux, pal, sizeof(pal));
+  flag_update_cgram_in_nmi++;
 }
 
 void Palette_Load_DungeonMapBG() {  // 9bee3a

@@ -11,6 +11,9 @@
 #include "player_oam.h"
 #include "snes/snes_regs.h"
 #include "assets.h"
+#include "seamless.h"
+#include "secrets.h"
+#include "modern.h"
 
 const uint16 kOverworld_OffsetBaseX[64] = {
   0,     0, 0x400, 0x600, 0x600, 0xa00, 0xa00, 0xe00,
@@ -163,6 +166,11 @@ static const uint8 kOverworldAreaHeads[64] = {
   48, 48, 50, 51, 52, 53, 53, 55,
   48, 48, 58, 59, 60, 53, 53, 63,
 };
+
+uint8 Overworld_GetAreaHead(int i) {
+  return kOverworldAreaHeads[i & 0x3f];
+}
+
 static const uint16 kOverworld_Size1[2] = { 0x11e, 0x31e };
 static const uint16 kOverworld_Size2[2] = { 0x100, 0x300 };
 static const uint16 kOverworld_UpDownScrollSize[2] = { 0x2e0, 0x4e0 };
@@ -677,6 +685,8 @@ void Module10_SpotlightOpen() {  // 829ad7
   else
     Spotlight_ConfigureTableAndControl();
   LinkOam_Main();
+  // The iris may have just opened onto the overworld: set up the seamless window for this frame.
+  Seamless_Update();
 }
 
 void Module10_00_OpenIris() {  // 829ae6
@@ -724,6 +734,7 @@ void Module09_Overworld() {  // 82a475
   LinkOam_Main();
   Hud_RefillLogic();
   OverworldOverlay_HandleRain();
+  Seamless_Update();
 }
 
 void OverworldOverlay_HandleRain() {  // 82a4cd
@@ -747,9 +758,143 @@ void OverworldOverlay_HandleRain() {  // 82a4cd
   BG1VOFS_copy2 += kOverworld_DrawBadWeather_Y[i] << 8;
 }
 
+// Modern widescreen camera (SW-2 in docs/modern-tracker.md).
+// The overworld camera stays ow_cam_margin pixels inside each area edge, so the widescreen
+// side space never shows past the area. An edge scroll then runs from the clamped camera
+// in the old area to the clamped camera in the new one. Tilemap columns load on the rule
+// of normal scrolling: the column pointer moves one column per 16 pixels of camera travel.
+static int OwCam_Margin() {
+  return main_module_index == 9 && BYTE(overworld_screen_index) < 0x80 ? ow_cam_margin : 0;
+}
+
+static int FloorDiv16(int v) {
+  return v >= 0 ? v / 16 : -((15 - v) / 16);
+}
+
+// How many columns the first load of an edge scroll fills. The rest of the 32-column
+// tilemap must still hold the old area's visible columns.
+static int OwCam_FirstLoadColumns(int m) {
+  int n = (512 - 256 - 2 * m) >> 4;
+  return n < 7 ? n : 7;
+}
+
+// Columns that the first load of an edge scroll leaves out, compared with the original game.
+static int OwCam_FirstLoadSkip(bool east) {
+  int m = OwCam_Margin();
+  return m ? (east ? 8 : 7) - OwCam_FirstLoadColumns(m) : 0;
+}
+
+// Camera travel from the original start of the edge scroll (the edge of the old area),
+// and how many columns the column pointer is ahead of the original pointer.
+static int OwCam_ScrollPointerState(int m, int *moved) {
+  bool west = BYTE(overworld_screen_trans_dir_bits) == 2;
+  *moved = BG2HOFS_copy2 - (west ? ow_scroll_vars0.xstart : ow_scroll_vars0.xend);
+  int n0 = OwCam_FirstLoadColumns(m);
+  return west ? (7 - n0) - ow_trans_loads : ow_trans_loads - (8 - n0);
+}
+
+// Before an edge scroll, move the tilemap column slot to where the original game has it:
+// as if the camera stood on the area edge. (The game already set the column of the
+// pointer from a table when the scroll started.)
+static void OwCam_SyncPointerForScroll() {
+  int c_native = BYTE(overworld_screen_trans_dir_bits2) == 2 ? ow_scroll_vars0.xstart : ow_scroll_vars0.xend;
+  int n = FloorDiv16(c_native - BG2HOFS_copy2 + (int16)overworld_unk3_neg + 8);
+  map16_load_dst_off = (map16_load_dst_off + n) & 0x1f;
+  ow_trans_loads = 0;
+}
+
+// During an edge scroll: load the next column when the pointer lags the camera.
+static void OwCam_ScrollLoadColumn(int m) {
+  int moved, ahead = OwCam_ScrollPointerState(m, &moved);
+  bool west = BYTE(overworld_screen_trans_dir_bits) == 2;
+  int want = west ? -FloorDiv16(-moved) : FloorDiv16(moved);
+  int max = kOverworldMapIsSmall[BYTE(overworld_screen_index)] ? 32 - OwCam_FirstLoadColumns(m) : 64;
+  if ((west ? ahead > want : ahead < want) && ow_trans_loads < max) {
+    BYTE(overworld_screen_trans_dir_bits2) = BYTE(overworld_screen_trans_dir_bits);
+    OverworldTransitionScrollAndLoadMap();
+    BYTE(overworld_screen_trans_dir_bits2) = 0;
+    ow_trans_loads++;
+  }
+}
+
+// Set the scroll counters so the pointer keeps following the camera after the scroll.
+static void OwCam_SetScrollRemainder(int moved, int ahead) {
+  int r = moved - 16 * ahead;
+  overworld_unk3_neg = r;
+  overworld_unk3 = -r;
+}
+
+// Entering an area (through a door, a warp or a saved game) can put the camera inside the
+// margin. Move it into range a little each frame, the same way normal scrolling moves it.
+// The seamless overworld also uses this for both axes: after a handoff the camera can be past
+// an edge of the new area that is not open, and before an edge transition it must be inside
+// the area.
+// Zoom out: the camera range on one axis that keeps the zoomed view inside the world. A side
+// at the world's edge gets the zoom margin. In a small area the camera can then go past the
+// other side, which is not at the world's edge: the seamless overworld draws the world there.
+static void OwCam_ZoomRange(bool vert, int m, int *lo, int *hi) {
+  int wlo = Seamless_WorldEdgeMargin(vert ? 0 : 2), whi = Seamless_WorldEdgeMargin(vert ? 1 : 3);
+  *lo = (vert ? ow_scroll_vars0.ystart : ow_scroll_vars0.xstart) + IntMax(m, wlo);
+  *hi = (vert ? ow_scroll_vars0.yend : ow_scroll_vars0.xend) - IntMax(m, whi);
+  if (wlo && *hi < *lo)
+    *hi = *lo;
+  if (whi && *lo > *hi)
+    *lo = *hi;
+}
+
+static void OwCam_PanAxis(bool vert, int m, bool seam) {
+  int lo, hi;
+  OwCam_ZoomRange(vert, m, &lo, &hi);
+  if (seam && !Seamless_CameraReturns()) {
+    if (Seamless_EdgeOpen(vert ? 0 : 2))
+      lo = -0x10000;
+    if (Seamless_EdgeOpen(vert ? 1 : 3))
+      hi = 0x10000;
+  }
+  uint16 *cam = vert ? &BG2VOFS_copy2 : &BG2HOFS_copy2;
+  int d = *cam < lo ? 1 : *cam > hi ? -1 : 0;
+  if (!d)
+    return;
+  // While the zoom glides to a bigger view, the range moves up to 13 pixels a frame. The
+  // camera keeps up, at most 16 a frame: one new tilemap column.
+  int moved = 0, steps = Zoom_Gliding() ? 16 : 2;
+  for (int i = 0; i < steps && (d > 0 ? *cam < lo : *cam > hi); i++)
+    moved += vert ? OverworldCameraBoundaryCheck(6, d > 0 ? 2 : 0, d, 0) :
+                    OverworldCameraBoundaryCheck(0, d > 0 ? 6 : 4, d, 4);
+  if (!moved)
+    return;
+  // Sprites at the edge that comes into view wake up, and the overlay layer follows.
+  byte_7E069E[vert ? 0 : 1] += moved;
+  uint8 oi = BYTE(overlay_index);
+  if (oi != 0x97 && oi != 0x9d) {
+    uint16 *sub = vert ? &BG1VOFS_subpixel : &BG1HOFS_subpixel;
+    uint16 *pos = vert ? &BG1VOFS_copy2 : &BG1HOFS_copy2;
+    bool quarter = vert ? (oi == 0xb5 || oi == 0xbe) : (oi == 0x95 || oi == 0x9e);
+    uint32 t = *sub | *pos << 16;
+    t += (uint32)(moved * (quarter ? 0x4000 : 0x8000));
+    *sub = (uint16)t;
+    *pos = (uint16)(t >> 16);
+  }
+}
+
+static void OwCam_PanIntoRange() {
+  int m = OwCam_Margin();
+  bool seam = Seamless_Active();
+  if ((!m && !seam) || submodule_index != 0)
+    return;
+  if (!(BYTE(overworld_screen_trans_dir_bits2) & 3))
+    OwCam_PanAxis(false, m, seam);
+  if (seam && !(BYTE(overworld_screen_trans_dir_bits2) & 12))
+    OwCam_PanAxis(true, 0, seam);
+}
+
 void Module09_00_PlayerControl() {  // 82a53c
   if (!(flag_custom_spell_anim_active | flag_is_link_immobilized | flag_block_link_menu | trigger_special_entrance)) {
     if (filtered_joypad_H & 0x10) {
+      if (enhanced_features1 & kFeatures1_ModernMenu) {
+        ModernMenu_Open();
+        return;
+      }
       overworld_map_state = 0;
       submodule_index = 1;
       saved_module_for_menu = main_module_index;
@@ -758,6 +903,10 @@ void Module09_00_PlayerControl() {  // 82a53c
     }
 
     if (DidPressButtonForMap()) {
+      if (enhanced_features1 & kFeatures1_DetailedMap) {
+        DetailedMap_Open();
+        return;
+      }
       overworld_map_state = 0;
       submodule_index = 7;
       saved_module_for_menu = main_module_index;
@@ -778,6 +927,7 @@ void Module09_00_PlayerControl() {  // 82a53c
   current_area_of_player = (link_y_coord & 0x1e00) >> 5 | (link_x_coord & 0x1e00) >> 8;
   Graphics_LoadChrHalfSlot();
   Overworld_OperateCameraScroll();
+  OwCam_PanIntoRange();
   if (main_module_index != 11) {
     Overworld_UseEntrance();
     Overworld_DwDeathMountainPaletteAnimation();
@@ -790,6 +940,8 @@ void Module09_00_PlayerControl() {  // 82a53c
 void OverworldHandleTransitions() {  // 82a9c4
   if (BYTE(overworld_screen_trans_dir_bits2))
     OverworldHandleMapScroll();
+  if (Seamless_Handoff())
+    return;
   int dir;
   uint16 x, y, t;
   if (link_y_vel != 0) {
@@ -803,13 +955,14 @@ void OverworldHandleTransitions() {  // 82a9c4
     t = link_x_coord - kOverworld_OffsetBaseX[BYTE(current_area_of_player) >> 1];
     if ((y = 2, x = 2, t < 6) || (y = 0, x = 1, t >= (uint16)(overworld_right_bottom_bound_for_scroll + 4))) {
 compare:
-      if (x == dir && !Link_CheckForEdgeScreenTransition())
+      if (x == dir && Seamless_AllowEdgeTransition(x) && !Link_CheckForEdgeScreenTransition())
         goto after;
     }
   }
   Overworld_CheckSpecialSwitchArea();
   return;
 after:
+  Seamless_BeforeAreaChange();
   y >>= 1;
   Dungeon_ResetTorchBackgroundAndPlayerInner();
   map16_load_src_off &= kSwitchAreaTab0[y];
@@ -910,6 +1063,8 @@ void Module09_LoadNewMapAndGFX() {  // 82abc6
   word_7E04C8 = 0;
   SomeTileMapChange();
   nmi_disable_core_updates++;
+  if (OwCam_Margin() && (BYTE(overworld_screen_trans_dir_bits2) & 3))
+    OwCam_SyncPointerForScroll();
   CreateInitialNewScreenMapToScroll();
   LoadNewSpriteGFXSet();
 }
@@ -918,7 +1073,7 @@ void Overworld_RunScrollTransition() {  // 82abda
   Link_HandleMovingAnimation_FullLongEntry();
   Graphics_IncrementalVRAMUpload();
   uint8 rv = OverworldScrollTransition();
-  if (!(rv & 0xf)) {
+  if (!(rv & 0xf) && !(OwCam_Margin() && overworld_screen_transition >= 2)) {
     BYTE(overworld_screen_trans_dir_bits2) = BYTE(overworld_screen_trans_dir_bits);
     OverworldTransitionScrollAndLoadMap();
     BYTE(overworld_screen_trans_dir_bits2) = 0;
@@ -947,10 +1102,15 @@ void Overworld_StartScrollTransition() {  // 82ac27
 }
 
 void Overworld_EaseOffScrollTransition() {  // 82ac3a
-  if (kOverworldMapIsSmall[BYTE(overworld_screen_index)]) {
+  int dir = BYTE(overworld_screen_trans_dir_bits);
+  int m = (dir & 3) ? OwCam_Margin() : 0;
+  if (kOverworldMapIsSmall[BYTE(overworld_screen_index)] &&
+      (!m || OwCam_FirstLoadColumns(m) + ow_trans_loads < 32)) {
     BYTE(overworld_screen_trans_dir_bits2) = BYTE(overworld_screen_trans_dir_bits);
     OverworldTransitionScrollAndLoadMap();
     BYTE(overworld_screen_trans_dir_bits2) = 0;
+    if (m)
+      ow_trans_loads++;
   }
   if (++subsubmodule_index < 8)
     return;
@@ -964,6 +1124,14 @@ void Overworld_EaseOffScrollTransition() {  // 82ac3a
     map16_load_src_off = orange_blue_barrier_state;
     map16_load_dst_off = word_7EC174;
     map16_load_var2 = word_7EC176;
+    if (m) {
+      // The saved pointer belongs to the original end of the scroll, on the area edge.
+      int moved = BG2HOFS_copy2 - (dir == 2 ? ow_scroll_vars0.xend : ow_scroll_vars0.xstart);
+      int n = FloorDiv16(moved);
+      map16_load_src_off += 2 * n;
+      map16_load_dst_off = (map16_load_dst_off + n) & 0x1f;
+      OwCam_SetScrollRemainder(moved, n);
+    }
   }
   submodule_index++;
   Follower_Disable();
@@ -1635,7 +1803,24 @@ int OverworldCameraBoundaryCheck(int xa, int ya, int vd, int r8) {  // 82bd62
 
   uint16 *xp = (xa ? &BG2VOFS_copy2 : &BG2HOFS_copy2);
   uint16 *yp = &(&ow_scroll_vars0.ystart)[ya];
-  if (*xp == *yp) {
+  bool at_edge = (*xp == *yp);
+  int m = xa ? 0 : OwCam_Margin();
+  if (Seamless_Active()) {
+    // Seamless overworld: past an open edge the camera goes on into the next area. A closed
+    // edge also stops a camera that is past it.
+    if (Seamless_EdgeOpen(ya)) {
+      at_edge = (ya & 1) ? *xp >= (xa ? 4096 - 224 : 4096 - 256) : *xp == 0;
+    } else if (Zoom_Active()) {
+      int lo, hi;
+      OwCam_ZoomRange(xa != 0, m, &lo, &hi);
+      at_edge = (ya & 1) ? *xp >= hi : *xp <= lo;
+    } else {
+      at_edge = (int16)((ya & 1) ? *yp - *xp : *xp - *yp) <= m;
+    }
+  } else if (m) {
+    at_edge = (int16)(ya == 2 ? *xp - *yp : *yp - *xp) <= m;
+  }
+  if (at_edge) {
     (&overworld_unk1)[ya] = 0;
     (&overworld_unk1)[ya ^ 1] = 0;
     return 0;
@@ -1674,18 +1859,35 @@ int OverworldScrollTransition() {  // 82c001
     camera_y_coord_scroll_low = camera_y_coord_scroll_hi + 2;
     overworld_unk1 = overworld_unk1_neg = 0;
   } else {
-    byte_7E069E[1] = d;
-    rv = (BG2HOFS_copy2 += d);
+    int m = OwCam_Margin(), target = (&up_down_scroll_target)[y], step = d;
+    bool link_moves = transition_counter >= kOverworld_Func6B_Tab2[y];
+    if (m) {
+      // Widescreen camera: scroll on to the clamped camera in the new area. Link moves
+      // only in the last frames, like the original, so he ends in the same place.
+      target += d < 0 ? -m : m;
+      int left = abs(target - BG2HOFS_copy2);
+      link_moves = left <= (0x100 / abs(d) - kOverworld_Func6B_Tab2[y] + 1) * abs(d);
+      if (left < abs(d))
+        step = d < 0 ? -left : left;
+    }
+    byte_7E069E[1] = step;
+    rv = (BG2HOFS_copy2 += step);
     if (BYTE(overworld_screen_index) != 0x1b && BYTE(overworld_screen_index) != 0x5b)
       BG1HOFS_copy2 = BG2HOFS_copy2;
-    if (transition_counter >= kOverworld_Func6B_Tab2[y])
+    if (link_moves)
       link_x_coord += d;
-    if (rv != (&up_down_scroll_target)[y])
+    if (m)
+      OwCam_ScrollLoadColumn(m);
+    if (rv != target)
       return rv;
     link_x_coord &= ~7;
     camera_x_coord_scroll_hi = link_x_coord + kOverworld_Func6B_Tab3[y] + 11;
     camera_x_coord_scroll_low = camera_x_coord_scroll_hi + 2;
     overworld_unk3 = overworld_unk3_neg = 0;
+    if (m) {
+      int moved, ahead = OwCam_ScrollPointerState(m, &moved);
+      OwCam_SetScrollRemainder(moved, ahead);
+    }
   }
   Overworld_SetCameraBoundaries(overworld_area_is_big != 0, (current_area_of_player >> 1) + kOverworld_Func6B_AreaDelta[y]);
 
@@ -1980,6 +2182,7 @@ void FluteMenu_LoadTransport() {  // 82ec39
   num_memorized_tiles = 0;
   int k = birdtravel_var1[0];
   WORD(birdtravel_var1[0]) <<= 1;
+  DarkBird_BeforeLanding();
   Overworld_LoadBirdTravelPos(k);
 }
 
@@ -2003,6 +2206,7 @@ void Overworld_LoadBirdTravelPos(int k) {  // 82ec47
   camera_x_coord_scroll_hi = camera_x_coord_scroll_low - 2;
   ow_entrance_value = 0;
   big_rock_starting_address = 0;
+  DarkBird_Landing(k);
   Overworld_LoadNewScreenProperties();
   Sprite_ResetAll();
   Sprite_ReloadAll_Overworld();
@@ -2181,15 +2385,16 @@ void CreateInitialOWScreenView_Big_South() {  // 82f087
 void CreateInitialOWScreenView_Big_West() {  // 82f0c0
   map16_load_src_off += 14;
   map16_load_dst_off = 31;
-  TriggerAndFinishMapLoadStripe_X(7);
+  TriggerAndFinishMapLoadStripe_X(7 - OwCam_FirstLoadSkip(false));
 }
 
 void CreateInitialOWScreenView_Big_East() {  // 82f0dc
-  map16_load_src_off = map16_load_src_off - 0x60 + 0x1e;
-  map16_load_dst_off = 7;
-  TriggerAndFinishMapLoadStripe_X(8);
-  map16_load_dst_off = (map16_load_dst_off + 9) & 0x1f;
-  map16_load_src_off -= 0x2e;
+  int skip = OwCam_FirstLoadSkip(true);
+  map16_load_src_off = map16_load_src_off - 0x60 + 0x1e - 2 * skip;
+  map16_load_dst_off = 7 - skip;
+  TriggerAndFinishMapLoadStripe_X(8 - skip);
+  map16_load_dst_off = (map16_load_dst_off + 9 - skip) & 0x1f;
+  map16_load_src_off -= 0x2e + 2 * skip;
 }
 
 void CreateInitialOWScreenView_Small_North() {  // 82f10f
@@ -2221,19 +2426,20 @@ void CreateInitialOWScreenView_Small_West() {  // 82f185
   map16_load_src_off = 0x44e;
   map16_load_var2 = 0;
   map16_load_dst_off = 31;
-  TriggerAndFinishMapLoadStripe_X(7);
+  TriggerAndFinishMapLoadStripe_X(7 - OwCam_FirstLoadSkip(false));
 }
 
 void CreateInitialOWScreenView_Small_East() {  // 82f1b7
   orange_blue_barrier_state = map16_load_src_off - 0x60;
   word_7EC174 = 0x18;
   word_7EC176 = map16_load_var2;
-  map16_load_src_off = 0x41e;
+  int skip = OwCam_FirstLoadSkip(true);
+  map16_load_src_off = 0x41e - 2 * skip;
   map16_load_var2 = 0;
-  map16_load_dst_off = 7;
-  TriggerAndFinishMapLoadStripe_X(8);
-  map16_load_dst_off = (map16_load_dst_off + 9) & 0x1f;
-  map16_load_src_off -= 0x2e;
+  map16_load_dst_off = 7 - skip;
+  TriggerAndFinishMapLoadStripe_X(8 - skip);
+  map16_load_dst_off = (map16_load_dst_off + 9 - skip) & 0x1f;
+  map16_load_src_off -= 0x2e + 2 * skip;
 }
 
 void OverworldTransitionScrollAndLoadMap() {  // 82f20e
@@ -2441,6 +2647,7 @@ uint16 *BufferAndBuildMap16Stripes_Y(uint16 *dst) {  // 82f482
 }
 
 void Overworld_DecompressAndDrawAllQuadrants() {  // 82f54a
+  Seamless_BeforeMapLoad();
   int si = overworld_screen_index;
   Overworld_DecompressAndDrawOneQuadrant((uint16 *)&g_ram[0x2000], si + 0);
   Overworld_DecompressAndDrawOneQuadrant((uint16 *)&g_ram[0x2040], si + 1);
@@ -3589,6 +3796,7 @@ fail:
     sound_effect_2 = 0x1b;
   }
   static const uint16 kTileBelow[4] = { 0xDCC, 0x212, 0xFFFF, 0xDB4 };
+  Secrets_OnOverworldReveal(overworld_screen_index, pos);
   AdjustSecretForPowder();
   return kTileBelow[(data & 0xf) >> 1];
 
@@ -3605,6 +3813,8 @@ void Overworld_DrawMap16_Persist(uint16 pos, uint16 value) {  // 9bc97c
 }
 
 void Overworld_DrawMap16(uint16 pos, uint16 value) {  // 9bc980
+  if (!Seamless_TilemapHasCell(pos))
+    return;
   pos = Overworld_FindMap16VRAMAddress(pos);
   uint16 *dst = &vram_upload_data[vram_upload_offset >> 1];
   const uint16 *src = GetMap16toMap8Table() + value * 4;
@@ -3622,6 +3832,8 @@ void Overworld_DrawMap16(uint16 pos, uint16 value) {  // 9bc980
 
 void Overworld_AlterTileHardcore(uint16 pos, uint16 value) {  // 9bc9de
   dung_bg2[pos >> 1] = value;
+  if (!Seamless_TilemapHasCell(pos))
+    return;
   pos = Overworld_FindMap16VRAMAddress(pos);
   uint16 *dst = &vram_upload_data[vram_upload_offset >> 1];
   const uint16 *src = GetMap16toMap8Table() + value * 4;

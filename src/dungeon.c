@@ -15,6 +15,8 @@
 #include "tagalong.h"
 #include "messaging.h"
 #include "assets.h"
+#include "secrets.h"
+#include "modern.h"
 
 // todo: move to config
 static const uint16 kBossRooms[] = {
@@ -426,6 +428,7 @@ static PlayerHandlerFunc *const kDungeonSubmodules[31] = {
   &Module07_18_RescuedMaiden,
   &Module07_19_MirrorFade,
   &Module07_1A_RoomDraw_OpenTriforceDoor_bounce,
+  &Module07_1B_SeamlessDoor,
 };
 const uint8 kDungAnimatedTiles[24] = {
   0x5d, 0x5d, 0x5d, 0x5d, 0x5d, 0x5d, 0x5d, 0x5f, 0x5d, 0x5f, 0x5f, 0x5e, 0x5f, 0x5e, 0x5e, 0x5d,
@@ -2448,6 +2451,28 @@ void TileMapPrep_NotWaterOnTag() {  // 8091d3
   BYTE(nmi_load_target_addr) = kUploadBgDsts[ofs] + 0x10;
   nmi_subroutine_index = 1;
   nmi_disable_core_updates = 1;
+}
+
+// Whether the lamp's light is on the screen. BG1 holds a cone of it for each direction, 256
+// pixels apart, so a view wider than the SNES screen would show two. In a dark room the
+// subscreen holds only the light. (The flag hdr_dungeon_dark_with_lantern goes off at the
+// start of a room change, before the light fades out.)
+bool Dungeon_LampLightShows(void) {
+  int sub = submodule_index, step = subsubmodule_index;
+  uint8 dark = dung_want_lights_out, light = TS_copy;
+  if (main_module_index == 7) {
+    // The old room still fades out after the new room's data is loaded. At an edge scroll the
+    // screen is then black until the new room's light comes on, which counts as on (the rule
+    // of Hud_RestoreTorchBackground). On straight stairs the new room's tiles come in during
+    // the fade.
+    if (sub == 2 && (step == 2 || step == 3))
+      dark = dung_want_lights_out_copy;
+    else if (sub == 2 && step > 3)
+      light |= link_item_torch && dung_num_lit_torches == 0;
+    else if (sub >= 17 && sub <= 19 && step >= 3 && step <= 10)
+      dark |= dung_want_lights_out_copy;
+  }
+  return light && dark;
 }
 
 void OrientLampLightCone() {  // 80f567
@@ -5626,6 +5651,7 @@ void RevealPotItem(uint16 pos6, uint16 pos4) {  // 81e6b2
     }
     BYTE(dung_secrets_unk1) |= data;
   } else if (data != 0x88) {
+    Secrets_OnPotReveal(dungeon_room_index, pos4);
     int j = dung_bg2_attr_table[pos6] & 0xf;
     int k = (j - (dung_replacement_tile_state[j] & 0xf));
     dung_misc_objs_index = 2 * k;
@@ -6572,9 +6598,12 @@ void Dungeon_TryScreenEdgeTransition() {  // 82885e
 
 trigger_trans:
   if (!Link_CheckForEdgeScreenTransition() && main_module_index == 7) {
+    SeamDoorStart seam = SeamDoor_Remember();
     Dungeon_HandleEdgeTransitionMovement(dir);
-    if (main_module_index == 7)
+    if (main_module_index == 7) {
       submodule_index = 2;
+      SeamDoor_TryStart(&seam);
+    }
   }
 }
 
@@ -6594,6 +6623,10 @@ void Dungeon_HandleEdgeTransitionMovement(int dir) {  // 8288c5
 void Module07_00_PlayerControl() {  // 8288de
   if (!(flag_custom_spell_anim_active | flag_is_link_immobilized | flag_block_link_menu)) {
     if (filtered_joypad_H & 0x10) {  // start
+      if (enhanced_features1 & kFeatures1_ModernMenu) {
+        ModernMenu_Open();
+        return;
+      }
       overworld_map_state = 0;
       submodule_index = 1;
       saved_module_for_menu = main_module_index;
@@ -6601,6 +6634,10 @@ void Module07_00_PlayerControl() {  // 8288de
       return;
     } else if (DidPressButtonForMap()) {  // x
       if ((uint8)cur_palace_index_x2 != 0xff && (uint8)dungeon_room_index) {
+        if (enhanced_features1 & kFeatures1_DetailedMap) {
+          DetailedDungeonMap_Open();
+          return;
+        }
         overworld_map_state = 0;
         submodule_index = 3;
         saved_module_for_menu = main_module_index;
@@ -8794,3 +8831,180 @@ void CrystalCutscene_SpawnMaiden() {  // 9ecd48
   dung_hdr_collision_2_mirror = 1;
 }
 
+// ---- Seamless doors (a modern mode feature of the zoomed view, see src/features.h)
+// A door or an open edge starts the classic scroll (the Dungeon_StartInterRoomTrans functions).
+// When the zoomed view shows both sides, SeamDoor_TryStart makes it submodule 27 instead. The
+// next frame does the steps of the classic scroll at once: it loads the new room, puts its
+// tilemaps and sprite graphics in VRAM and moves the camera to where the scroll ends. Link
+// keeps his place and walks on through the door, and the view stays on him (Zoom_RoomView).
+// All state is in the RAM that the classic scroll uses.
+
+SeamDoorStart SeamDoor_Remember(void) {
+  SeamDoorStart s = { link_x_coord, link_y_coord, BG2HOFS_copy2, BG2VOFS_copy2, dungeon_room_index };
+  return s;
+}
+
+void SeamDoor_TryStart(const SeamDoorStart *s) {
+  static const int8 kRoomStep[4] = { 16, -16, 1, -1 };
+  if (main_module_index != 7 || (submodule_index != 1 && submodule_index != 2))
+    return;
+  // Only the plain step to the next room: no teleport door, and no room that the stairs put
+  // elsewhere (those move the camera).
+  int to = s->room + (submodule_index == 2 ? kRoomStep[overworld_screen_transition] : 0);
+  if (dungeon_room_index != to || BYTE(dungeon_room_index2) != BYTE(s->room) ||
+      BG2HOFS_copy2 != s->cam_x || BG2VOFS_copy2 != s->cam_y ||
+      !Zoom_RoomsShowEachOther(s->room, dungeon_room_index))
+    return;
+  // Link keeps his place: take back the jump that a door gives him.
+  link_x_coord = s->x, link_y_coord = s->y;
+  subsubmodule_index = submodule_index == 2 ? 0 : 1;
+  submodule_index = kDungeonSubmodule_SeamDoor;
+}
+
+static bool SeamDoor_RoomHasShutters(void) {
+  for (int j = 0; j < 12; j++) {
+    uint8 door_type = door_type_and_slot[j] & 0xfe;
+    if (door_type == kDoorType_Shutter || door_type == kDoorType_ShuttersTwoWay)
+      return true;
+  }
+  return false;
+}
+
+// Shutter doors close when the walk ends, as after the classic scroll.
+static bool SeamDoor_ShuttersClose(void) {
+  return !BYTE(dung_flag_trapdoors_down) && SeamDoor_RoomHasShutters();
+}
+
+// DungeonTransition_ScrollRoom: the camera's whole way in one frame, and Link stays.
+static void SeamDoor_MoveCamera(void) {
+  int i = overworld_screen_transition;
+  uint16 cam = i >= 2 ? BG2HOFS_copy2 : BG2VOFS_copy2;
+  bg1_y_offset = bg1_x_offset = 0;
+  for (int n = 0; n < 128; n++) {
+    cam = (cam + kStaircaseTab3[i]) & ~1;
+    if ((cam & 0x1fc) == (&up_down_scroll_target)[i])
+      break;
+  }
+  if (i >= 2)
+    BG1HOFS_copy2 = BG2HOFS_copy2 = cam;
+  else
+    BG1VOFS_copy2 = BG2VOFS_copy2 = cam;
+  SetAndSaveVisitedQuadrantFlags();
+  transition_counter = 0;
+}
+
+// The classic scroll reads the kind of the landing (byte_7E004E: a door's kind, or 0 for an
+// open edge) where it has moved Link to. Read it at that place.
+static void SeamDoor_FindLanding(void) {
+  static const int8 kDoorJump[4] = { 16, 0, 8, -8 };
+  static const int8 kScrollMove[4] = { 36, -36, 24, -28 };
+  int dir = overworld_screen_transition;
+  uint16 x = link_x_coord, y = link_y_coord;
+  int d = (is_standing_in_doorway ? kDoorJump[dir] : 0) + kScrollMove[dir];
+  if (dir >= 2)
+    link_x_coord += d;
+  else
+    link_y_coord += d;
+  CalculateTransitionLanding();
+  link_x_coord = x, link_y_coord = y;
+  link_visibility_status = 0;
+}
+
+// Module07_02_SupertileTransition, steps 0 to 12.
+static void SeamDoor_ChangeRoom(void) {
+  submodule_index = 2;  // the loaders look at it (Dungeon_LoadHeader)
+  Module07_02_00_InitializeTransition();
+  // The shutter doors between the two rooms open to let Link in. Not when he comes over an
+  // open edge: they would only close again.
+  uint16 prev = dungeon_room_index_prev;
+  if (!is_standing_in_doorway)
+    dungeon_room_index_prev = 0xffff;
+  Module07_02_01_LoadNextRoom();
+  dungeon_room_index_prev = prev;
+  Dungeon_LoadAttributeTable();
+  Dungeon_InterRoomTrans_State3();
+  for (dung_cur_quadrant_upload = 0; dung_cur_quadrant_upload != 16; ) {
+    TileMapPrep_NotWaterOnTag();
+    NMI_UploadTilemap();
+    Dungeon_PrepareNextRoomQuadrantUpload();
+    NMI_UploadTilemap();
+  }
+  nmi_subroutine_index = 0;
+  // Graphics_IncrementalVRAMUpload, all 16 parts.
+  memcpy(&g_zenv.vram[0x5000], &g_ram[0x10000], 0x2000);
+  incremental_counter_for_vram = 16;
+  Dungeon_InterRoomTrans_State7();
+  SeamDoor_MoveCamera();
+  SeamDoor_FindLanding();
+  Dungeon_ResetTorchBackgroundAndPlayer();
+  submodule_index = kDungeonSubmodule_SeamDoor;
+  subsubmodule_index = 2;
+}
+
+// Module07_01_SubtileTransition, steps 0 to 4.
+static void SeamDoor_ChangeHalf(void) {
+  DungeonTransition_Subtile_PrepTransition();
+  DungeonTransition_Subtile_ResetShutters();
+  SeamDoor_MoveCamera();
+  Dungeon_ResetTorchBackgroundAndPlayerInner();
+  SeamDoor_FindLanding();
+  save_dung_info[dungeon_room_index] |= dung_quadrants_visited;
+  subsubmodule_index = 3;
+}
+
+static bool SeamDoor_OpenEdge(void) {
+  return byte_7E004E == 0 && !is_standing_in_doorway;
+}
+
+// Whether the walk ends where the classic scroll puts Link (kStaircaseTab2): on open floor
+// behind a door, and when shutter doors close behind him. Else it ends as soon as the door or
+// the edge would not take him back, and the player has him again.
+static bool SeamDoor_ClassicEnd(void) {
+  return byte_7E004E == 0 && !SeamDoor_OpenEdge() || SeamDoor_ShuttersClose();
+}
+
+// The end of the classic scroll (Dungeon_InterRoomTrans_State15,
+// DungeonTransition_Subtile_TriggerShutters).
+static void SeamDoor_Finish(bool room_change) {
+  if (SeamDoor_ClassicEnd() && (byte_7E004E == 2 || byte_7E004E == 4))
+    is_standing_in_doorway = 0;
+  BYTE(force_move_any_direction) = 0;
+  byte_7E004E = 0;
+  bool shutters = SeamDoor_RoomHasShutters();
+  ResetThenCacheRoomEntryProperties();
+  if (!BYTE(dung_flag_trapdoors_down) &&
+      (!room_change || BYTE(dungeon_room_index) != 172 || dung_savegame_state_bits & 0x3000)) {
+    BYTE(dung_flag_trapdoors_down) = 1;
+    BYTE(dung_cur_door_pos) = 0;
+    BYTE(door_animation_step_indicator) = 0;
+    submodule_index = 5;
+    // With no shutter door nothing moves, so do not wait the 4 frames of it.
+    while (!shutters && submodule_index == 5)
+      OperateShutterDoors();
+  }
+  if (room_change)
+    Dungeon_PlayMusicIfDefeated();
+}
+
+void Module07_1B_SeamlessDoor() {
+  // Where the walk ends in a door and at an open edge, as the low byte of Link's coordinate:
+  // just past where the door or the edge (Dungeon_TryScreenEdgeTransition) would take him back.
+  static const uint8 kWalkEnd[2][4] = { { 18, 226, 8, 232 }, { 4, 219, 8, 232 } };
+  static const int8 kWalkStep[4] = { 2, -2, 2, -2 };
+  link_y_coord_prev = link_y_coord;
+  link_x_coord_prev = link_x_coord;
+  if (subsubmodule_index == 0)
+    SeamDoor_ChangeRoom();
+  else if (subsubmodule_index == 1)
+    SeamDoor_ChangeHalf();
+  Link_HandleMovingAnimation_FullLongEntry();
+  int dir = overworld_screen_transition & 3;
+  uint8 end = SeamDoor_ClassicEnd() ? kStaircaseTab2[byte_7E004E + dir * 5] : kWalkEnd[SeamDoor_OpenEdge()][dir], v;
+  int step = kWalkStep[dir] << (link_is_running != 0);
+  if (dir >= 2)
+    v = link_x_coord += step;
+  else
+    v = link_y_coord += step;
+  if ((uint8)((dir & 1) ? end - v : v - end) < 128)
+    SeamDoor_Finish(subsubmodule_index == 2);
+}

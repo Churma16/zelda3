@@ -216,6 +216,7 @@ void NMI_DoUpdates() {  // 8089e0
   flag_update_cgram_in_nmi = 0;
 
   memcpy(g_zenv.ppu->oam, &g_ram[0x800], 0x220);
+  ZoomOam_CopyToPpu();
 
   if (nmi_load_bg_from_vram) {
     const uint8 *p;
