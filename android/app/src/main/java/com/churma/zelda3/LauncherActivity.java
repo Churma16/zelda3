@@ -9,6 +9,7 @@ import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -32,6 +33,8 @@ public class LauncherActivity extends Activity {
     private static final int REQ_ROM = 1;
     private static final String PREFS = "zelda3";
     private static final String PREF_PRESET = "preset";
+    private static final String PREF_VERSION = "version";
+    private static final String VERSION = "0.5";
 
     private File dir;
     private TextView status;
@@ -49,6 +52,11 @@ public class LauncherActivity extends Activity {
 
         dir = getFilesDir();
         Diag.step(this, "Launcher.onCreate");
+
+        if (!VERSION.equals(prefs().getString(PREF_VERSION, null))) {
+            new File(dir, "crash.txt").delete();
+            prefs().edit().putString(PREF_VERSION, VERSION).apply();
+        }
 
         File crash = new File(dir, "crash.txt");
         if (crash.exists()) {
@@ -93,7 +101,7 @@ public class LauncherActivity extends Activity {
         }
     }
 
-    private LinearLayout buildUi() {
+    private View buildUi() {
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(Color.rgb(17, 19, 24));
 
@@ -111,7 +119,7 @@ public class LauncherActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Android port of codercotton/zelda3, v0.4 — all modern features");
+        subtitle.setText("Android port of codercotton/zelda3, v" + VERSION + " — all modern features");
         subtitle.setTextColor(Color.rgb(170, 180, 195));
         subtitle.setTextSize(14);
         subtitle.setPadding(0, dp(4), 0, dp(20));
@@ -153,7 +161,7 @@ public class LauncherActivity extends Activity {
         notes.setPadding(0, dp(22), 0, 0);
         root.addView(notes);
 
-        return root;
+        return scroll;
     }
 
     private LinearLayout.LayoutParams buttonParams() {
