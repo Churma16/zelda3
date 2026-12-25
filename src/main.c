@@ -665,14 +665,21 @@ int main(int argc, char** argv) {
     // menu, file select, map, item bar or text box is up. Wait for a release if B was the
     // button that opened the menu, so it does not close it on the same press.
     if (g_config.contextual_back) {
-      static bool prev_menu, wait_release;
+      static bool prev_menu, wait_release, suppress_map;
       bool menu = Android_ContextMenuOrText();
       bool b_down = (g_gamepad_raw & (1u << kGamepadBtn_B)) != 0;
       if (menu && !prev_menu) wait_release = b_down;
-      if (!b_down) wait_release = false;
+      if (!b_down) {
+        wait_release = false;
+        suppress_map = false;
+      }
       if (menu && b_down && !wait_release) {
         inputs &= ~0x200;  // SNES X (the map on B in the Xbox action layout)
         inputs |= 0x1;     // SNES B (back/cancel)
+        suppress_map = true;
+      } else if (suppress_map) {
+        // The same held B press must not reopen the map after the menu closes.
+        inputs &= ~0x200;
       }
       prev_menu = menu;
     }
