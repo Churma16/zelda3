@@ -558,9 +558,7 @@ int main(int argc, char** argv) {
     HandleCommand(kKeys_Load + 0, true);
 #if defined(__IPHONEOS__) || defined(__ANDROID__)
   g_main_loop_runs = true;
-#ifdef __IPHONEOS__
   g_host_has_settings = true;
-#endif
 #endif
 
   while(running) {

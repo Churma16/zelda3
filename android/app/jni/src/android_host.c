@@ -3,17 +3,50 @@
 #include <stdbool.h>
 
 static volatile int g_touch_buttons;
+static volatile int g_request_settings;
+static JavaVM *g_jvm;
+static jclass g_game_class;
+static jmethodID g_show_settings;
 
 int Host_TouchButtons(void) {
   return g_touch_buttons;
 }
 
+void Android_RequestSettings(void) {
+  g_request_settings = 1;
+}
+
 bool Host_WantsSettings(void) {
+  if (g_request_settings) {
+    g_request_settings = 0;
+    return true;
+  }
   return false;
 }
 
+// Runs on the SDL thread. The Java side starts SettingsActivity and blocks this call until
+// the screen closes; true means a setting changed and the game should start again.
 bool Host_Settings(void) {
-  return false;
+  if (!g_jvm || !g_game_class || !g_show_settings)
+    return false;
+  JNIEnv *env = NULL;
+  bool attached = false;
+  jint result = (*g_jvm)->GetEnv(g_jvm, (void **)&env, JNI_VERSION_1_6);
+  if (result == JNI_EDETACHED) {
+    if ((*g_jvm)->AttachCurrentThread(g_jvm, (void **)&env, NULL) != 0)
+      return false;
+    attached = true;
+  } else if (result != JNI_OK) {
+    return false;
+  }
+  jboolean changed = (*env)->CallStaticBooleanMethod(env, g_game_class, g_show_settings);
+  if ((*env)->ExceptionCheck(env)) {
+    (*env)->ExceptionClear(env);
+    changed = JNI_FALSE;
+  }
+  if (attached)
+    (*g_jvm)->DetachCurrentThread(g_jvm);
+  return changed == JNI_TRUE;
 }
 
 void Host_SideInsets(float insets[2]) {
@@ -29,6 +62,28 @@ void Host_Rumble(float low, float high, double seconds) {
     SDL_GameController *controller = SDL_GameControllerFromInstanceID(SDL_JoystickGetDeviceInstanceID(i));
     if (controller)
       SDL_GameControllerRumble(controller, low_speed, high_speed, duration);
+  }
+}
+
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
+  (void)reserved;
+  g_jvm = vm;
+  return JNI_VERSION_1_6;
+}
+
+JNIEXPORT void JNICALL
+Java_com_churma_zelda3_GameActivity_nativeInit(JNIEnv *env, jclass clazz) {
+  if (g_jvm == NULL)
+    (*env)->GetJavaVM(env, &g_jvm);
+  if (g_game_class == NULL) {
+    g_game_class = (jclass)(*env)->NewGlobalRef(env, clazz);
+    if (g_game_class) {
+      g_show_settings = (*env)->GetStaticMethodID(env, g_game_class, "showSettingsBlocking", "()Z");
+      if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        g_show_settings = NULL;
+      }
+    }
   }
 }
 
@@ -78,4 +133,11 @@ Java_com_churma_zelda3_GameActivity_nativeSetPaused(JNIEnv *env, jclass clazz, j
   (void)env;
   (void)clazz;
   Android_SetPaused(on ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL
+Java_com_churma_zelda3_GameActivity_nativeRequestSettings(JNIEnv *env, jclass clazz) {
+  (void)env;
+  (void)clazz;
+  Android_RequestSettings();
 }

@@ -20,6 +20,12 @@ final class IniEditor {
     static final String CLASSIC_WIDESCREEN = "classic_widescreen";
     static final String CLASSIC = "classic";
     static final String CUSTOM = "custom";
+    static final String LAYOUT_DEFAULT =
+            "DpadUp,DpadDown,DpadLeft,DpadRight,Back,Start,B,A,Y,X,Lb,Rb";
+    static final String LAYOUT_XBOX_ACTION =
+            "DpadUp,DpadDown,DpadLeft,DpadRight,Back,Start,A,X,B,Y,Lb,Rb";
+    static final String LAYOUT_XBOX_LABELS =
+            "DpadUp,DpadDown,DpadLeft,DpadRight,Back,Start,A,B,X,Y,Lb,Rb";
 
     private static final String[] TOGGLES = {
             "ItemSwitchLR", "ShowMaxItemsInYellow", "MoreActiveBombs", "CarryMoreRupees",

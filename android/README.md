@@ -38,11 +38,18 @@ or USB controller also works, including vibration.
 - **Settings** in the launcher: presets plus per-feature toggles for the modern
   features, the upstream QoL features and **Invincible**. Changes are written to
   `zelda3.ini` and apply the next time the game starts.
-- **MENU** on the touch overlay opens the in-game menu:
+- **Settings in the game**: choose **Settings** in the in-game game menu, or
+  choose the **Settings** entry in the modern start menu (from the top row of
+  items, press Up, then A). A changed setting restarts the game in place and
+  keeps your progress; closing it without changes resumes.
+- **Game menu**: **MENU** on the touch overlay, or the controller's
+  **Guide / Mode** button (and the Android **MENU** key), opens the in-game menu:
   - **Save state** / **Load state**: four slots in `saves/save0..3.sav`.
   - **Cheats**: refill health, all keys, all equipment, walk through walls, and
     an Invincible toggle that applies immediately and is saved to the ini.
-  The game pauses while the menu is open.
+  - **Settings**: opens the same settings screen.
+  The game pauses while the menu is open. In a dialog, the controller A button
+  confirms and B goes back.
 - **Controller detection**: when an external gamepad/joystick is connected, the
   on-screen buttons are hidden and only the MENU button stays. Disconnecting it
   brings them back. Turn this off in **Settings → Android**.
@@ -56,7 +63,11 @@ or USB controller also works, including vibration.
     gameplay), X = map, Y = item, LB/RB = L/R, Start = menu.
   The SNES B button is both the sword and the menu cancel, so "B = back" also
   means B attacks in gameplay. X cannot also be attack in that layout because
-  it has to carry map. A custom per-button remap screen is next.
+  it has to carry map.
+  - **Per-button controller mapping** in **Settings → Controls**: choose the
+    physical button for each SNES control (twelve rows). The result is written
+    to `[GamepadMap] Controls` and overrides the preset layouts. The
+    **Guide / Mode** button is reserved for the in-game menu.
 
 ## Saves
 
@@ -75,7 +86,7 @@ save; the game fills them as you play.
 - `app/jni/src/android_main.c` is `SDL_main`: it moves into the app's files folder
   and calls the game's `zelda3_main`.
 - `app/jni/src/android_host.c` provides the host hooks the game asks for each frame
-  (touch buttons, vibration, side insets, and a "no native settings screen" answer).
+  (touch buttons, vibration, side insets, and the Android settings screen).
 - `src/main.c` in the game treats Android like the iOS app for the mobile host:
   SDL renderer, fullscreen, screen-shaped aspect ratio, touch input and vibration.
 - The ROM is copied into the app's private files folder. The game's own extractor
@@ -88,7 +99,8 @@ save; the game fills them as you play.
 ## Known limits
 
 - `arm64-v8a` and `x86_64` (the second is for emulators).
-- Settings live in the launcher; the in-game modern menu has no Settings entry.
+- A controller's **Guide / Mode** button is not delivered by every controller on
+  every Android device; the on-screen MENU button always works.
 - If the app stops, tap **Logs** in the launcher: it shows `crash.txt` and the
   game's own `last_output.log`.
 - Saves live in the app's private folder; use **Import save** / **Export save**
