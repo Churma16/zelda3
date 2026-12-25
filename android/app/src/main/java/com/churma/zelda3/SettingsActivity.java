@@ -105,11 +105,13 @@ public class SettingsActivity extends Activity {
             choice("GamepadMap", "Controls", "Controller layout",
                     new String[]{
                             "DpadUp,DpadDown,DpadLeft,DpadRight,Back,Start,B,A,Y,X,Lb,Rb",
-                            "DpadUp,DpadDown,DpadLeft,DpadRight,Back,Start,A,X,B,Y,Lb,Rb"
+                            "DpadUp,DpadDown,DpadLeft,DpadRight,Back,Start,A,X,B,Y,Lb,Rb",
+                            "DpadUp,DpadDown,DpadLeft,DpadRight,Back,Start,A,B,X,Y,Lb,Rb"
                     },
                     new String[]{
                             "Default (positional)",
-                            "Xbox action (X attack, Y item, A dash, B map)"
+                            "Xbox action (X attack, Y item, A dash, B map)",
+                            "Xbox labels (A confirm, B back, X map)"
                     }),
     };
 

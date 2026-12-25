@@ -37,7 +37,7 @@ public class LauncherActivity extends Activity {
     private static final String PREFS = "zelda3";
     private static final String PREF_PRESET = "preset";
     private static final String PREF_VERSION = "version";
-    private static final String VERSION = "0.9";
+    private static final String VERSION = "0.10";
 
     private File dir;
     private TextView status;

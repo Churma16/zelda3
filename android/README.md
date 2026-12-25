@@ -50,7 +50,11 @@ or USB controller also works, including vibration.
   - **Default (positional)**: A = bottom, B = right, X = left, Y = top, as on the SNES.
   - **Xbox action**: X = attack, Y = use item, A = action/dash, B = map,
     LB/RB = L/R, Start = menu, Back = Select.
-  A custom per-button remap screen is next.
+  - **Xbox labels**: A = confirm/action, B = back/cancel (and the sword in
+    gameplay), X = map, Y = item, LB/RB = L/R, Start = menu.
+  The SNES B button is both the sword and the menu cancel, so "B = back" also
+  means B attacks in gameplay. X cannot also be attack in that layout because
+  it has to carry map. A custom per-button remap screen is next.
 
 ## Saves
 
