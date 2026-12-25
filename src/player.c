@@ -1,5 +1,6 @@
 #include "player.h"
 #include "zelda_rtl.h"
+#include "config.h"
 #include "variables.h"
 #include "tile_detect.h"
 #include "ancilla.h"
@@ -148,7 +149,9 @@ void Link_Main() {  // 878000
 
 void Link_ControlHandler() {  // 87807f
   if (link_give_damage) {
-    if (link_cape_mode) {
+    if (g_config.invincible) {
+      link_give_damage = 0;
+    } else if (link_cape_mode) {
       link_give_damage = 0;
       link_auxiliary_state = 0;
       link_incapacitated_timer = 0;
@@ -1570,9 +1573,11 @@ void HandleLayerOfDestination() {  // 8794f1
 
 void DungeonPitDoDamage() {  // 879502
   submodule_index = 20;
-  link_health_current -= 8;
-  if (link_health_current >= 0xa8)
-    link_health_current = 0;
+  if (!g_config.invincible) {
+    link_health_current -= 8;
+    if (link_health_current >= 0xa8)
+      link_health_current = 0;
+  }
 }
 
 void HandleDungeonLandingFromPit() {  // 879520

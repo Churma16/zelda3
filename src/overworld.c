@@ -1,4 +1,5 @@
 #include "overworld.h"
+#include "config.h"
 #include "hud.h"
 #include "load_gfx.h"
 #include "dungeon.h"
@@ -415,9 +416,11 @@ void MirrorWarp_BuildDewavingHDMATable() {  // 80ff2f
 void TakeDamageFromPit() {  // 81ffd9
   link_visibility_status = 12;
   submodule_index = player_is_indoors ? 20 : 42;
-  link_health_current -= 8;
-  if (link_health_current >= 0xa8)
-    link_health_current = 0;
+  if (!g_config.invincible) {
+    link_health_current -= 8;
+    if (link_health_current >= 0xa8)
+      link_health_current = 0;
+  }
 }
 
 void Module08_OverworldLoad() {  // 8283bf

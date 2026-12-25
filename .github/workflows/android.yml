@@ -1,0 +1,52 @@
+name: Android APK
+
+on:
+  push:
+    branches: [master, feat/android-port]
+    paths:
+      - "android/**"
+      - "src/**"
+      - "snes/**"
+      - "third_party/**"
+      - "zelda3.ini"
+      - ".github/workflows/android.yml"
+  pull_request:
+    paths:
+      - "android/**"
+      - "src/**"
+      - "snes/**"
+      - "third_party/**"
+      - "zelda3.ini"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install SDK and NDK
+        run: |
+          SDKMANAGER="$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | tail -n 1)"
+          if [ -z "$SDKMANAGER" ]; then SDKMANAGER=sdkmanager; fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platforms;android-34" "build-tools;34.0.0" "ndk;27.0.12077973" "cmake;3.22.1" | tail -n 15
+
+      - name: Build debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zelda3-android-debug
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

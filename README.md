@@ -25,6 +25,7 @@ This fork exists only because of the work that others did first.
 - **The sprite artists** of the [sprites-gfx collection](https://snesrev.github.io/sprites-gfx/), for the looks that Link can wear.
 <!-- SOUNDTRACK CREDIT: add a line here with the pack's exact name, its maker, and the link. Also fill the mark under "Features". -->
 - **ZeldaAlttPSNESRecomp**, another project, showed that the overworld can be one space. We studied the idea and wrote our own code.
+- **[Waterdish](https://github.com/Waterdish/zelda3-android)** for the Android port, and **[Sam Yost (@samyost1)](https://github.com/samyost1)** for the dual-screen mod ([samyost1/zelda3-android](https://github.com/samyost1/zelda3-android)). The Android app and the QoL ideas it borrows from those ports are credited to them.
 
 If you like this fork, please give [the original](https://github.com/snesrev/zelda3) a star too. Its Discord server is https://discord.gg/AJJbJAzNNJ. Please report bugs of this fork here, not there.
 
@@ -147,6 +148,11 @@ make
 ### Windows, Linux, and Nintendo Switch
 
 Upstream's steps are in [BUILDING.md](BUILDING.md).
+
+### Android
+
+This fork builds an Android app in `android/`, with the modern features and
+on-screen controls. See [android/README.md](android/README.md).
 
 ## What we tested
 

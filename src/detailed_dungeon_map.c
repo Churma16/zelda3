@@ -806,7 +806,7 @@ static void Ddm_DrawFloorList(DmapCanvas *cv, int x0, int y0, const int *floor_l
     bool shown = f == g_ddm.floor;
     Dmap_Fill(cv, x, y, kDdm_BoxWidth, kDdm_BoxHeight, shown ? kDdm_Gold : kDdm_Label, 256);
     Dmap_Fill(cv, x + 3, y + 3, kDdm_BoxWidth - 6, kDdm_BoxHeight - 6, shown ? 0x2a3462 : 0x10142a, 256);
-    char name[8];
+    char name[16];
     Ddm_FloorName(f, name, sizeof(name));
     Dmap_Text(cv, x + (kDdm_BoxWidth - Dmap_TextWidth(name, fs)) / 2, y + 3, name, fs, shown ? 0xffffff : kDdm_Label);
     if (f == g_ddm.link_floor) {
@@ -873,7 +873,7 @@ void DetailedDungeonMap_Draw(DmapCanvas *cv) {
   Ddm_DrawFloorList(cv, mx, my + 6, floor_left, floor_total, boss_floor);
   // The title and the buttons.
   int fs = kDmap_FontScale;
-  char name[8];
+  char name[16];
   Ddm_FloorName(s->floor, name, sizeof(name));
   int x = Dmap_Text(cv, kDmap_Side, kDmap_TitleY, kDmap_DungeonNames[s->dung], fs, kDmap_TitleColor);
   Dmap_Text(cv, x + 24, kDmap_TitleY, name, fs, kDdm_Label);

@@ -69,7 +69,30 @@ static int g_snes_width, g_snes_height;
 static int g_sdl_audio_mixer_volume = SDL_MIX_MAXVOLUME;
 static struct RendererFuncs g_renderer_funcs;
 static uint32 g_gamepad_modifiers;
+static uint32 g_gamepad_raw;
 static uint16 g_gamepad_last_cmd[kGamepadBtn_Count];
+
+#if defined(__ANDROID__)
+// Requests from the Android game menu. They are applied on the game thread, once per frame.
+volatile int g_android_save_slot = -1;
+volatile int g_android_load_slot = -1;
+volatile int g_android_cheat = 0;
+
+void Android_RequestSaveState(int slot) { g_android_save_slot = slot; }
+void Android_RequestLoadState(int slot) { g_android_load_slot = slot; }
+void Android_RequestCheat(int code) { g_android_cheat = code; }
+void Android_SetInvincible(int on) { g_config.invincible = on != 0; }
+void Android_SetPaused(int on) { g_paused = on != 0; }
+
+// True while the game shows a menu, the file select, the map, the item bar or a text box.
+static bool Android_ContextMenuOrText(void) {
+  if (main_module_index == 5 || main_module_index == 14) return true;  // text box, menu/map
+  if (main_module_index >= 1 && main_module_index <= 4) return true;   // file select
+  if (ItemBar_IsOpen()) return true;
+  if (DetailedMap_IsOpen()) return true;
+  return false;
+}
+#endif
 
 void NORETURN Die(const char *error) {
 #if defined(NDEBUG) && defined(_WIN32)
@@ -318,7 +341,7 @@ static const struct RendererFuncs kSdlRendererFuncs  = {
 
 void OpenGLRenderer_Create(struct RendererFuncs *funcs, bool use_opengl_es);
 
-#ifdef __IPHONEOS__
+#if defined(__IPHONEOS__) || defined(__ANDROID__)
 static bool g_main_loop_runs;
 // Ours, for the iPad app. iPadOS ends an app in the background with no quit event, so the app
 // asks for the autosave on its way there. It asks for a load when it put newer saves in the folder.
@@ -389,11 +412,11 @@ int main(int argc, char** argv) {
   // Ours: a start after the app's settings screen loads these again too, for a new Link sprite.
   LoadAssets();
   LoadLinkGraphics();
-#ifdef __IPHONEOS__
+#if defined(__IPHONEOS__) || defined(__ANDROID__)
   if (!g_start_again)
 #endif
     ZeldaInitialize();
-#ifdef __IPHONEOS__
+#if defined(__IPHONEOS__) || defined(__ANDROID__)
   // Ours: a wide frame takes the shape of the device's screen, not the shape the setting names.
   SDL_Rect screen;
   if (g_config.extended_aspect_ratio && SDL_InitSubSystem(SDL_INIT_VIDEO) == 0 && SDL_GetDisplayBounds(0, &screen) == 0) {
@@ -455,7 +478,7 @@ int main(int argc, char** argv) {
   int window_width  = custom_size ? g_config.window_width  : g_current_window_scale * g_snes_width;
   int window_height = custom_size ? g_config.window_height : g_current_window_scale * g_snes_height;
 
-#ifdef __IPHONEOS__
+#if defined(__IPHONEOS__) || defined(__ANDROID__)
   // Ours: iPadOS has no desktop OpenGL, so the SDL renderer draws (with Metal). The frame
   // fills the screen, at the screen's full resolution.
   g_win_flags = SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_ALLOW_HIGHDPI;
@@ -523,7 +546,7 @@ int main(int argc, char** argv) {
   uint32 frameCtr = 0;
   bool audiopaused = true;
 
-#ifdef __IPHONEOS__
+#if defined(__IPHONEOS__) || defined(__ANDROID__)
   if (g_start_again) {
     g_start_again = false;
     ZeldaApuLock();
@@ -533,9 +556,11 @@ int main(int argc, char** argv) {
 #endif
   if (g_config.autosave)
     HandleCommand(kKeys_Load + 0, true);
-#ifdef __IPHONEOS__
+#if defined(__IPHONEOS__) || defined(__ANDROID__)
   g_main_loop_runs = true;
+#ifdef __IPHONEOS__
   g_host_has_settings = true;
+#endif
 #endif
 
   while(running) {
@@ -578,9 +603,24 @@ int main(int argc, char** argv) {
       }
     }
 
+#if defined(__ANDROID__)
+    if (g_android_save_slot >= 0) {
+      SaveLoadSlot(kSaveLoad_Save, g_android_save_slot);
+      g_android_save_slot = -1;
+    }
+    if (g_android_load_slot >= 0) {
+      SaveLoadSlot(kSaveLoad_Load, g_android_load_slot);
+      g_android_load_slot = -1;
+    }
+    if (g_android_cheat) {
+      PatchCommand((char)g_android_cheat);
+      g_android_cheat = 0;
+    }
+#endif
+
     CompanionApi_Poll();
 
-#ifdef __IPHONEOS__
+#if defined(__IPHONEOS__) || defined(__ANDROID__)
     // The app asks each frame, and the start menu's Settings entry asks with its flag.
     bool wants_settings = Host_WantsSettings();
     if (wants_settings || g_host_wants_settings) {
@@ -617,8 +657,32 @@ int main(int argc, char** argv) {
     if (g_input1_state & 0xf0)
       g_gamepad_buttons = 0;
     inputs |= g_gamepad_buttons;
-#ifdef __IPHONEOS__
+#if defined(__IPHONEOS__) || defined(__ANDROID__)
     inputs |= Host_TouchButtons();
+#endif
+#if defined(__ANDROID__)
+    // Contextual B (Xbox action layout): B is the map in play, but back/cancel while a
+    // menu, file select, map, item bar or text box is up. Wait for a release if B was the
+    // button that opened the menu, so it does not close it on the same press.
+    if (g_config.contextual_back) {
+      static bool prev_menu, wait_release, suppress_map;
+      bool menu = Android_ContextMenuOrText();
+      bool b_down = (g_gamepad_raw & (1u << kGamepadBtn_B)) != 0;
+      if (menu && !prev_menu) wait_release = b_down;
+      if (!b_down) {
+        wait_release = false;
+        suppress_map = false;
+      }
+      if (menu && b_down && !wait_release) {
+        inputs &= ~0x200;  // SNES X (the map on B in the Xbox action layout)
+        inputs |= 0x1;     // SNES B (back/cancel)
+        suppress_map = true;
+      } else if (suppress_map) {
+        // The same held B press must not reopen the map after the menu closes.
+        inputs &= ~0x200;
+      }
+      prev_menu = menu;
+    }
 #endif
 
     inputs = Zoom_SelectButtons(inputs, g_config.select_zoom);
@@ -634,7 +698,7 @@ int main(int argc, char** argv) {
       continue;
     }
 
-#ifdef __IPHONEOS__
+#if defined(__IPHONEOS__) || defined(__ANDROID__)
     FitFrameInWindow();
 #endif
     DrawPpuFrameWithPerf();
@@ -836,7 +900,7 @@ static void RumbleGamepads(void) {
   uint32 ms;
   if (!Vibration_Take(&low, &high, &ms))
     return;
-#ifdef __IPHONEOS__
+#if defined(__IPHONEOS__) || defined(__ANDROID__)
   Host_Rumble(low / 65535.0f, high / 65535.0f, ms / 1000.0);
 #else
   for (int i = 0; i < SDL_NumJoysticks(); i++) {
@@ -877,6 +941,12 @@ static int RemapSdlButton(int button) {
 }
 
 static void HandleGamepadInput(int button, bool pressed) {
+  if (button >= 0 && button < 32) {
+    if (pressed)
+      g_gamepad_raw |= 1u << button;
+    else
+      g_gamepad_raw &= ~(1u << button);
+  }
   if (!!(g_gamepad_modifiers & (1 << button)) == pressed)
     return;
   g_gamepad_modifiers ^= 1 << button;

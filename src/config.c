@@ -462,6 +462,8 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
       return ParseBool(value, &g_config.display_perf_title);
     } else if (StringEqualsNoCase(key, "DisableFrameDelay")) {
       return ParseBool(value, &g_config.disable_frame_delay);
+    } else if (StringEqualsNoCase(key, "ContextualBack")) {
+      return ParseBool(value, &g_config.contextual_back);
     } else if (StringEqualsNoCase(key, "Language")) {
       g_config.language = value;
       return true;
@@ -537,6 +539,8 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
       return true;
     } else if (StringEqualsNoCase(key, "SelectZoom")) {
       return ParseBool(value, &g_config.select_zoom);
+    } else if (StringEqualsNoCase(key, "Invincible")) {
+      return ParseBool(value, &g_config.invincible);
     } else if (StringEqualsNoCase(key, "ControllerVibration")) {
       return ParseBool(value, &g_config.controller_vibration);
     } else if (StringEqualsNoCase(key, "WideTitleScreen")) {
