@@ -1,5 +1,6 @@
 #include "player.h"
 #include "zelda_rtl.h"
+#include "config.h"
 #include "variables.h"
 #include "tile_detect.h"
 #include "ancilla.h"

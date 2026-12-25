@@ -1,4 +1,5 @@
 #include "overworld.h"
+#include "config.h"
 #include "hud.h"
 #include "load_gfx.h"
 #include "dungeon.h"
