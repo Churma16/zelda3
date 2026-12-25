@@ -49,7 +49,9 @@ or USB controller also works, including vibration.
 
 ## Known limits
 
-- `arm64-v8a` only.
+- `arm64-v8a` and `x86_64` (the second is for emulators).
 - Settings live in the launcher; the in-game modern menu has no Settings entry.
+- If the app stops, tap **Logs** in the launcher: it shows `crash.txt` and the
+  game's own `last_output.log`.
 - Saves live in the app's private folder. Export from a PC build is not wired up.
 - No iCloud sync (that is Apple-only in this fork).
