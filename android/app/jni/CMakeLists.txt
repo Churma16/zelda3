@@ -5,6 +5,8 @@ if(NOT ZELDA3_DIR OR NOT SDL_DIR)
   message(FATAL_ERROR "ZELDA3_DIR and SDL_DIR must be passed by Gradle")
 endif()
 
+add_link_options(-Wl,-z,max-page-size=16384)
+
 set(SDL_SHARED ON CACHE BOOL "" FORCE)
 set(SDL_STATIC OFF CACHE BOOL "" FORCE)
 set(SDL_TEST OFF CACHE BOOL "" FORCE)

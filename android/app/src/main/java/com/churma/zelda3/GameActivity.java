@@ -53,7 +53,7 @@ public class GameActivity extends SDLActivity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        if (!isChangingConfigurations()) {
+        if (isFinishing() && !isChangingConfigurations()) {
             // The game keeps its state in C globals. A fresh process is the safe way to start again.
             System.exit(0);
         }

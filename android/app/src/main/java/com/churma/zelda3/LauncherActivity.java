@@ -15,11 +15,17 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 
 public class LauncherActivity extends Activity {
     private static final int REQ_ROM = 1;
@@ -54,7 +60,7 @@ public class LauncherActivity extends Activity {
             copy(in, out);
             IniEditor.applyPreset(ini, IniEditor.MODERN);
             prefs().edit().putString(PREF_PRESET, IniEditor.MODERN).apply();
-        } catch (IOException e) {
+        } catch (Exception e) {
             Toast.makeText(this, "Could not create zelda3.ini: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
@@ -103,6 +109,11 @@ public class LauncherActivity extends Activity {
         presetButton.setOnClickListener(v -> choosePreset());
         root.addView(presetButton, buttonParams());
 
+        Button logsButton = new Button(this);
+        logsButton.setText("Logs");
+        logsButton.setOnClickListener(v -> showLogs());
+        root.addView(logsButton, buttonParams());
+
         TextView notes = new TextView(this);
         notes.setText("You need your own US copy of the game (zelda3.sfc or .smc). "
                 + "This app contains no game data. The first start builds the game data from the ROM "
@@ -134,6 +145,8 @@ public class LauncherActivity extends Activity {
         } else {
             status.setText("No ROM yet. Select your own US Link to the Past ROM.");
         }
+        if (new File(dir, "crash.txt").exists())
+            status.append("\nThe app crashed last time; tap Logs to see why.");
         if (playButton != null) playButton.setEnabled(hasAssets || hasRom);
         if (presetButton != null)
             presetButton.setText("Features: " + IniEditor.title(currentPreset()) + " (tap to change)");
@@ -165,6 +178,18 @@ public class LauncherActivity extends Activity {
                 if (total == 0) throw new IOException("the file is empty");
                 if (dst.exists() && !dst.delete()) throw new IOException("cannot replace the old ROM");
                 if (!tmp.renameTo(dst)) throw new IOException("cannot save the ROM");
+
+                String error = RomCheck.check(dst);
+                if (error != null) {
+                    dst.delete();
+                    runOnUiThread(() -> {
+                        status.setText("The ROM was not accepted.");
+                        showError("ROM problem", error);
+                        updateState();
+                    });
+                    return;
+                }
+
                 File assets = new File(dir, "zelda3_assets.dat");
                 if (assets.exists()) assets.delete();
                 runOnUiThread(() -> {
@@ -182,12 +207,20 @@ public class LauncherActivity extends Activity {
     }
 
     private void play() {
-        if (!new File(dir, "zelda3.sfc").exists() && !new File(dir, "zelda3_assets.dat").exists()) {
-            status.setText("Choose your ROM first.");
-            return;
-        }
-        if (!new File(dir, "zelda3_assets.dat").exists())
+        File assets = new File(dir, "zelda3_assets.dat");
+        File rom = new File(dir, "zelda3.sfc");
+        if (!assets.exists()) {
+            if (!rom.exists()) {
+                status.setText("Choose your ROM first.");
+                return;
+            }
+            String error = RomCheck.check(rom);
+            if (error != null) {
+                showError("ROM problem", error);
+                return;
+            }
             Toast.makeText(this, "Building game data from the ROM…", Toast.LENGTH_LONG).show();
+        }
         startActivity(new Intent(this, GameActivity.class));
     }
 
@@ -207,9 +240,55 @@ public class LauncherActivity extends Activity {
             prefs().edit().putString(PREF_PRESET, preset).apply();
             updateState();
             Toast.makeText(this, "Saved. It applies the next time the game starts.", Toast.LENGTH_LONG).show();
-        } catch (IOException e) {
+        } catch (Exception e) {
             Toast.makeText(this, "Could not save the settings: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
+    }
+
+    private void showError(String title, String message) {
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(message)
+                .setPositiveButton("Close", null)
+                .show();
+    }
+
+    private void showLogs() {
+        StringBuilder text = new StringBuilder();
+        File crash = new File(dir, "crash.txt");
+        File last = new File(dir, "last_output.log");
+        if (crash.exists())
+            text.append("Last crash:\n").append(readTail(crash, 80)).append("\n\n");
+        if (last.exists())
+            text.append("Last game output:\n").append(readTail(last, 120)).append('\n');
+        if (text.length() == 0) text.append("No logs yet.");
+        new AlertDialog.Builder(this)
+                .setTitle("Logs")
+                .setMessage(text.toString())
+                .setPositiveButton("Close", null)
+                .setNeutralButton("Clear", (dialog, which) -> {
+                    crash.delete();
+                    last.delete();
+                    updateState();
+                })
+                .show();
+    }
+
+    private String readTail(File file, int lines) {
+        List<String> tail = new ArrayList<>();
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                tail.add(line);
+                if (tail.size() > lines) tail.remove(0);
+            }
+        } catch (IOException e) {
+            return "Could not read " + file.getName() + ": " + e.getMessage();
+        }
+        StringBuilder text = new StringBuilder();
+        for (String line : tail) text.append(line).append('\n');
+        return text.toString();
     }
 
     private String currentPreset() {

@@ -9,6 +9,13 @@ int SDL_main(int argc, char *argv[]) {
     if (chdir(argv[1]) != 0)
       fprintf(stderr, "Could not enter the game folder: %s\n", argv[1]);
   }
+  freopen("last_output.log", "w", stdout);
+  freopen("last_output.log", "a", stderr);
+  setvbuf(stdout, NULL, _IOLBF, 0);
+  setvbuf(stderr, NULL, _IONBF, 0);
+  fprintf(stderr, "Android start: argc=%d\n", argc);
   char *args[] = { (char *)"zelda3", NULL };
-  return zelda3_main(1, args);
+  int result = zelda3_main(1, args);
+  fprintf(stderr, "zelda3_main returned %d\n", result);
+  return result;
 }
