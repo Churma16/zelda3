@@ -46,6 +46,11 @@ or USB controller also works, including vibration.
 - **Controller detection**: when an external gamepad/joystick is connected, the
   on-screen buttons are hidden and only the MENU button stays. Disconnecting it
   brings them back. Turn this off in **Settings → Android**.
+- **Controller layout** in **Settings → Controls**:
+  - **Default (positional)**: A = bottom, B = right, X = left, Y = top, as on the SNES.
+  - **Xbox action**: X = attack, Y = use item, A = action/dash, B = map,
+    LB/RB = L/R, Start = menu, Back = Select.
+  A custom per-button remap screen is next.
 
 ## Saves
 

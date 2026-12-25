@@ -101,6 +101,18 @@ public class SettingsActivity extends Activity {
             toggle("General", "Autosave", "Autosave"),
     };
 
+    private static final Setting[] CONTROLS = {
+            choice("GamepadMap", "Controls", "Controller layout",
+                    new String[]{
+                            "DpadUp,DpadDown,DpadLeft,DpadRight,Back,Start,B,A,Y,X,Lb,Rb",
+                            "DpadUp,DpadDown,DpadLeft,DpadRight,Back,Start,A,X,B,Y,Lb,Rb"
+                    },
+                    new String[]{
+                            "Default (positional)",
+                            "Xbox action (X attack, Y item, A dash, B map)"
+                    }),
+    };
+
     private static final Setting[] COMPANION = {
             choice("Features", "CompanionApi", "Companion API", new String[]{"0", "48151"},
                     new String[]{"Off", "On, port 48151"}),
@@ -153,6 +165,7 @@ public class SettingsActivity extends Activity {
         addGroup(root, "Maps and secrets", MAPS);
         addGroup(root, "Quality of life", QOL);
         addGroup(root, "Companion app", COMPANION);
+        addGroup(root, "Controls", CONTROLS);
         addAndroidGroup(root);
 
         return scroll;
@@ -254,7 +267,8 @@ public class SettingsActivity extends Activity {
 
     private String labelFor(Setting setting, String value) {
         for (int i = 0; i < setting.values.length; i++)
-            if (setting.values[i].equals(value)) return setting.labels[i];
+            if (setting.values[i].replace(" ", "").equals(value.replace(" ", "")))
+                return setting.labels[i];
         return setting.labels[0];
     }
 
