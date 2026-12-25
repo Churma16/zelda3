@@ -16,8 +16,9 @@ cd android
 ```
 
 The APK is at `app/build/outputs/apk/debug/app-debug.apk`. It builds `arm64-v8a`
-only. The GitHub workflow `.github/workflows/android.yml` builds it on every push
-that touches the app or the game sources.
+and `x86_64`. The GitHub workflow `.github/workflows/android.yml` builds it on
+every push that touches the app or the game sources. Debug builds use the public
+`android/debug.keystore`, so a newer debug APK installs over the previous one.
 
 ## Install and play
 
