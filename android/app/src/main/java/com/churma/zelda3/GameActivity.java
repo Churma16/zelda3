@@ -232,6 +232,12 @@ public class GameActivity extends SDLActivity {
         AlertDialog dialog = gameMenuDialog;
         if (dialog != null) dialog.dismiss();
         nativeRequestSettings();
+        getWindow().getDecorView().postDelayed(() -> {
+            if (settingsFromMenu && settingsLatch == null && activityResumed) {
+                settingsFromMenu = false;
+                nativeSetPaused(false);
+            }
+        }, 1500);
     }
 
     private Button menuButton(String label, Runnable action) {
@@ -353,7 +359,8 @@ public class GameActivity extends SDLActivity {
             }
             try {
                 target.startActivityForResult(new Intent(target, SettingsActivity.class), REQ_SETTINGS);
-                target.getWindow().getDecorView().postDelayed(GameActivity::failLostSettingsLaunch, 1000);
+                target.getWindow().getDecorView().postDelayed(
+                        () -> failLostSettingsLaunch(latch), 1000);
             } catch (Throwable t) {
                 Diag.crash(target, t);
                 settingsResultKnown = false;
@@ -378,8 +385,8 @@ public class GameActivity extends SDLActivity {
         }
     }
 
-    private static void failLostSettingsLaunch() {
-        if (settingsLatch != null && !settingsResultKnown && activityResumed) {
+    private static void failLostSettingsLaunch(CountDownLatch latch) {
+        if (settingsLatch == latch && !settingsResultKnown && activityResumed) {
             settingsResultKnown = false;
             finishSettingsWait();
         }
