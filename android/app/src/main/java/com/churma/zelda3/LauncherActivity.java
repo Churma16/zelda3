@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.Gravity;
@@ -39,17 +40,44 @@ public class LauncherActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
+        try {
+            super.onCreate(savedInstanceState);
+        } catch (Throwable t) {
+            showFatal(t);
+            return;
+        }
+
         dir = getFilesDir();
-        ensureIni();
-        setContentView(buildUi());
-        updateState();
+        Diag.step(this, "Launcher.onCreate");
+
+        File crash = new File(dir, "crash.txt");
+        if (crash.exists()) {
+            showCrashScreen(crash);
+            return;
+        }
+
+        try {
+            ensureIni();
+            Diag.step(this, "Launcher.ini");
+            setContentView(buildUi());
+            Diag.step(this, "Launcher.ui");
+            updateState();
+            Diag.step(this, "Launcher.ready");
+        } catch (Throwable t) {
+            showFatal(t);
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        updateState();
+        if (status != null) {
+            try {
+                updateState();
+            } catch (Throwable t) {
+                showFatal(t);
+            }
+        }
     }
 
     private void ensureIni() {
@@ -83,7 +111,7 @@ public class LauncherActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Android port of codercotton/zelda3, with all modern features");
+        subtitle.setText("Android port of codercotton/zelda3, v0.4 — all modern features");
         subtitle.setTextColor(Color.rgb(170, 180, 195));
         subtitle.setTextSize(14);
         subtitle.setPadding(0, dp(4), 0, dp(20));
@@ -272,6 +300,70 @@ public class LauncherActivity extends Activity {
                     updateState();
                 })
                 .show();
+    }
+
+    private void showFatal(Throwable throwable) {
+        Diag.crash(this, throwable);
+        try {
+            TextView view = new TextView(this);
+            view.setText("Zelda 3 stopped:\n\n" + Diag.stack(throwable)
+                    + "\n\nThe same text is in Download/zelda3-crash.txt.");
+            view.setTextSize(11);
+            view.setTextColor(Color.WHITE);
+            view.setBackgroundColor(Color.BLACK);
+            view.setPadding(dp(12), dp(12), dp(12), dp(12));
+            ScrollView scroll = new ScrollView(this);
+            scroll.addView(view);
+            setContentView(scroll);
+        } catch (Throwable ignored) {
+            finish();
+        }
+    }
+
+    private void showCrashScreen(File crash) {
+        try {
+            LinearLayout root = new LinearLayout(this);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setPadding(dp(16), dp(24), dp(16), dp(16));
+            root.setBackgroundColor(Color.rgb(17, 19, 24));
+
+            TextView title = new TextView(this);
+            title.setText("Zelda 3 stopped last time");
+            title.setTextColor(Color.WHITE);
+            title.setTextSize(22);
+            root.addView(title);
+
+            TextView body = new TextView(this);
+            body.setText(readTail(crash, 200)
+                    + "\nThe same text is in Download/zelda3-crash.txt.");
+            body.setTextSize(10);
+            body.setTypeface(Typeface.MONOSPACE);
+            body.setTextColor(Color.rgb(220, 225, 235));
+            body.setPadding(0, dp(12), 0, dp(12));
+            root.addView(body);
+
+            Button retry = new Button(this);
+            retry.setText("Try again");
+            retry.setOnClickListener(v -> {
+                crash.delete();
+                recreate();
+            });
+            root.addView(retry, buttonParams());
+
+            Button clear = new Button(this);
+            clear.setText("Clear the log");
+            clear.setOnClickListener(v -> {
+                crash.delete();
+                recreate();
+            });
+            root.addView(clear, buttonParams());
+
+            ScrollView scroll = new ScrollView(this);
+            scroll.addView(root);
+            setContentView(scroll);
+        } catch (Throwable t) {
+            showFatal(t);
+        }
     }
 
     private String readTail(File file, int lines) {
