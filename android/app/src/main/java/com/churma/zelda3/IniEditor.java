@@ -66,6 +66,14 @@ final class IniEditor {
         return dflt;
     }
 
+    static void setGamepadControls(File file, String value) throws IOException {
+        setValue(file, "GamepadMap", "Controls", value);
+        if (LAYOUT_XBOX_ACTION.equals(value))
+            setValue(file, "General", "ContextualBack", "1");
+        else if (LAYOUT_DEFAULT.equals(value) || LAYOUT_XBOX_LABELS.equals(value))
+            setValue(file, "General", "ContextualBack", "0");
+    }
+
     static void setValue(File file, String section, String key, String value) throws IOException {
         List<String> lines = readLines(file);
         List<String> out = new ArrayList<>();

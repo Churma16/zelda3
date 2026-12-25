@@ -229,7 +229,7 @@ public class SettingsActivity extends Activity {
         toggle.setOnCheckedChangeListener((buttonView, isChecked) -> {
             prefs().edit().putBoolean("hideTouchWithController", isChecked).apply();
             changed = true;
-            status.setText("Saved. Applies the next time the game starts.");
+            status.setText("Saved.");
         });
         row.addView(toggle);
         root.addView(row);
@@ -295,11 +295,10 @@ public class SettingsActivity extends Activity {
 
     private void write(Setting setting, String value) {
         try {
-            IniEditor.setValue(ini, setting.section, setting.key, value);
-            if ("GamepadMap".equals(setting.section) && "Controls".equals(setting.key)) {
-                IniEditor.setValue(ini, "General", "ContextualBack",
-                        IniEditor.LAYOUT_XBOX_ACTION.equals(value) ? "1" : "0");
-            }
+            if ("GamepadMap".equals(setting.section) && "Controls".equals(setting.key))
+                IniEditor.setGamepadControls(ini, value);
+            else
+                IniEditor.setValue(ini, setting.section, setting.key, value);
             prefs().edit().putString(PREF_PRESET, IniEditor.CUSTOM).apply();
             changed = true;
             status.setText("Saved. Restart the game to apply.");

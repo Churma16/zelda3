@@ -2,7 +2,6 @@ package com.churma.zelda3;
 
 import android.app.AlertDialog;
 import android.app.Dialog;
-import android.content.DialogInterface;
 import android.content.Intent;
 import android.graphics.Color;
 import android.hardware.input.InputManager;
@@ -39,6 +38,7 @@ public class GameActivity extends SDLActivity {
     private InputManager inputManager;
     private boolean controllerConnected;
     private boolean hideTouchWithController;
+    private volatile boolean settingsFromMenu;
 
     private final InputManager.InputDeviceListener inputDeviceListener = new InputManager.InputDeviceListener() {
         @Override
@@ -114,6 +114,10 @@ public class GameActivity extends SDLActivity {
     protected void onResume() {
         super.onResume();
         activityResumed = true;
+        hideTouchWithController = getSharedPreferences("zelda3", MODE_PRIVATE)
+                .getBoolean("hideTouchWithController", true);
+        if (settingsLatch != null && !settingsResultKnown)
+            finishSettingsWait();
         if (inputManager != null) {
             inputManager.registerInputDeviceListener(inputDeviceListener, null);
             updateControllerState(true);
@@ -144,10 +148,11 @@ public class GameActivity extends SDLActivity {
                 }
             }
         }
-        if (connected == controllerConnected) return;
+        boolean wasConnected = controllerConnected;
         controllerConnected = connected;
         if (touchControls != null)
             touchControls.setControlsHidden(hideTouchWithController && connected);
+        if (connected == wasConnected) return;
         if (notify && hideTouchWithController)
             toast(connected ? "Controller connected — touch controls hidden"
                     : "Controller disconnected — touch controls shown");
@@ -185,6 +190,7 @@ public class GameActivity extends SDLActivity {
     protected void onDestroy() {
         if (instance == this) instance = null;
         if (settingsLatch != null) {
+            settingsChanged = false;
             settingsResultKnown = false;
             finishSettingsWait();
         }
@@ -216,12 +222,13 @@ public class GameActivity extends SDLActivity {
                 .setOnDismissListener(d -> {
                     gameMenuDialog = null;
                     menuOpen = false;
-                    nativeSetPaused(false);
+                    if (!settingsFromMenu) nativeSetPaused(false);
                 }));
         save.requestFocus();
     }
 
     private void requestSettingsFromMenu() {
+        settingsFromMenu = true;
         AlertDialog dialog = gameMenuDialog;
         if (dialog != null) dialog.dismiss();
         nativeRequestSettings();
@@ -303,7 +310,8 @@ public class GameActivity extends SDLActivity {
         dialog.setOnKeyListener((d, keyCode, event) -> {
             if (event.getAction() == KeyEvent.ACTION_DOWN) {
                 if (keyCode == KeyEvent.KEYCODE_BUTTON_A) {
-                    dispatchSynthetic(d, KeyEvent.KEYCODE_DPAD_CENTER);
+                    if (d instanceof Dialog)
+                        dispatchSynthetic((Dialog) d, KeyEvent.KEYCODE_DPAD_CENTER);
                     return true;
                 }
                 if (keyCode == KeyEvent.KEYCODE_BUTTON_B) {
@@ -317,9 +325,7 @@ public class GameActivity extends SDLActivity {
         return dialog;
     }
 
-    private void dispatchSynthetic(DialogInterface dialogInterface, int keyCode) {
-        if (!(dialogInterface instanceof Dialog)) return;
-        Dialog dialog = (Dialog) dialogInterface;
+    private void dispatchSynthetic(Dialog dialog, int keyCode) {
         dialog.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, keyCode));
         dialog.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, keyCode));
     }
@@ -330,20 +336,24 @@ public class GameActivity extends SDLActivity {
 
     static boolean showSettingsBlocking() {
         GameActivity activity = instance;
-        if (activity == null || activity.isFinishing()) return false;
+        if (activity == null || activity.isFinishing() || !activityResumed) {
+            if (activity != null) unpauseAfterMenuSettings(activity);
+            return false;
+        }
         final GameActivity target = activity;
         final CountDownLatch latch = new CountDownLatch(1);
         settingsChanged = false;
         settingsResultKnown = false;
         settingsLatch = latch;
         target.runOnUiThread(() -> {
-            if (target.isFinishing() || target.isDestroyed()) {
+            if (!activityResumed || target.isFinishing() || target.isDestroyed()) {
                 settingsResultKnown = false;
                 finishSettingsWait();
                 return;
             }
             try {
                 target.startActivityForResult(new Intent(target, SettingsActivity.class), REQ_SETTINGS);
+                target.getWindow().getDecorView().postDelayed(GameActivity::failLostSettingsLaunch, 1000);
             } catch (Throwable t) {
                 Diag.crash(target, t);
                 settingsResultKnown = false;
@@ -354,9 +364,25 @@ public class GameActivity extends SDLActivity {
             latch.await();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            unpauseAfterMenuSettings(target);
             return false;
         }
+        unpauseAfterMenuSettings(target);
         return settingsChanged;
+    }
+
+    private static void unpauseAfterMenuSettings(GameActivity target) {
+        if (target.settingsFromMenu) {
+            target.settingsFromMenu = false;
+            nativeSetPaused(false);
+        }
+    }
+
+    private static void failLostSettingsLaunch() {
+        if (settingsLatch != null && !settingsResultKnown && activityResumed) {
+            settingsResultKnown = false;
+            finishSettingsWait();
+        }
     }
 
     private static void maybeFinishSettings() {

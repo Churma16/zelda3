@@ -20,6 +20,7 @@ public class RemapActivity extends Activity {
     private static final String PREF_PRESET = "preset";
     private static final String SECTION = "GamepadMap";
     private static final String KEY = "Controls";
+    private static final String EXTRA_CHANGED = "changed";
 
     private static final String[] SLOT_LABELS = {
             "Up", "Down", "Left", "Right", "Select", "Start",
@@ -43,10 +44,13 @@ public class RemapActivity extends Activity {
     private Button[] pickButtons;
     private TextView status;
     private boolean changed;
+    private boolean loadWasInvalid;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (savedInstanceState != null)
+            changed = savedInstanceState.getBoolean(EXTRA_CHANGED, false);
         ini = new File(getFilesDir(), "zelda3.ini");
         mapping = loadMapping();
         pickButtons = new Button[SLOT_LABELS.length];
@@ -85,6 +89,8 @@ public class RemapActivity extends Activity {
         status.setTextColor(Color.rgb(120, 200, 140));
         status.setTextSize(13);
         status.setPadding(0, dp(8), 0, dp(8));
+        if (loadWasInvalid)
+            status.setText("The saved mapping was unknown; showing the positional default.");
         root.addView(status);
 
         Button reset = new Button(this);
@@ -150,7 +156,7 @@ public class RemapActivity extends Activity {
 
     private void save(String message) {
         try {
-            IniEditor.setValue(ini, SECTION, KEY, join(mapping));
+            IniEditor.setGamepadControls(ini, join(mapping));
             prefs().edit().putString(PREF_PRESET, IniEditor.CUSTOM).apply();
             changed = true;
             status.setText(message);
@@ -160,28 +166,25 @@ public class RemapActivity extends Activity {
     }
 
     private String[] loadMapping() {
-        return parse(IniEditor.getValue(ini, SECTION, KEY, IniEditor.LAYOUT_DEFAULT));
+        String raw = IniEditor.getValue(ini, SECTION, KEY, IniEditor.LAYOUT_DEFAULT);
+        String[] parsed = parse(raw);
+        if (parsed != null)
+            return parsed;
+        loadWasInvalid = true;
+        return parse(IniEditor.LAYOUT_DEFAULT);
     }
 
     private String[] parse(String raw) {
         String[] parts = raw.split(",");
-        boolean ok = parts.length == SLOT_LABELS.length;
+        if (parts.length != SLOT_LABELS.length)
+            return null;
         String[] result = new String[SLOT_LABELS.length];
-        if (ok) {
-            for (int i = 0; i < parts.length; i++) {
-                int index = buttonIndex(parts[i].trim());
-                if (index < 0) {
-                    ok = false;
-                    break;
-                }
-                result[i] = BUTTON_VALUES[index];
-            }
+        for (int i = 0; i < parts.length; i++) {
+            int index = buttonIndex(parts[i].trim());
+            if (index < 0)
+                return null;
+            result[i] = BUTTON_VALUES[index];
         }
-        if (ok)
-            return result;
-        parts = IniEditor.LAYOUT_DEFAULT.split(",");
-        for (int i = 0; i < parts.length; i++)
-            result[i] = BUTTON_VALUES[buttonIndex(parts[i].trim())];
         return result;
     }
 
@@ -204,6 +207,12 @@ public class RemapActivity extends Activity {
             result.append(values[i]);
         }
         return result.toString();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putBoolean(EXTRA_CHANGED, changed);
     }
 
     @Override
