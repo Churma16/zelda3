@@ -148,6 +148,11 @@ make
 
 Upstream's steps are in [BUILDING.md](BUILDING.md).
 
+### Android
+
+This fork builds an Android app in `android/`, with the modern features and
+on-screen controls. See [android/README.md](android/README.md).
+
 ## What we tested
 
 | System | State |

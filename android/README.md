@@ -1,0 +1,55 @@
+# Android app
+
+An Android build of this fork. It runs the same C game code, so the fork's modern
+features (widescreen, zoom out, the seamless overworld, detailed maps, the modern
+menu, the item bar, lock-on, the jump, the horse, the secret gem, fast travel and
+the bug fixes) are all present.
+
+The player supplies their own US ROM. The app has no game data.
+
+## Build
+
+```sh
+git submodule update --init --recursive
+cd android
+./gradlew assembleDebug
+```
+
+The APK is at `app/build/outputs/apk/debug/app-debug.apk`. It builds `arm64-v8a`
+only. The GitHub workflow `.github/workflows/android.yml` builds it on every push
+that touches the app or the game sources.
+
+## Install and play
+
+1. Install the APK.
+2. Open the app, tap **Select ROM…**, and pick your `.sfc` or `.smc` file.
+3. Tap **Play**. The first start builds `zelda3_assets.dat` from the ROM on the
+   device; this takes a few seconds.
+4. Pick a feature style in **Features** before playing: Modern (all features),
+   Classic widescreen, or Classic (SNES 4:3). A change applies the next time the
+   game starts.
+
+Touch controls are on screen: a D-pad, A/B/X/Y, L/R, Start and Select. A Bluetooth
+or USB controller also works, including vibration.
+
+## How it is put together
+
+- `app/jni/src/android_main.c` is `SDL_main`: it moves into the app's files folder
+  and calls the game's `zelda3_main`.
+- `app/jni/src/android_host.c` provides the host hooks the game asks for each frame
+  (touch buttons, vibration, side insets, and a "no native settings screen" answer).
+- `src/main.c` in the game treats Android like the iOS app for the mobile host:
+  SDL renderer, fullscreen, screen-shaped aspect ratio, touch input and vibration.
+- The ROM is copied into the app's private files folder. The game's own extractor
+  (`src/extract.c`) validates it and builds `zelda3_assets.dat` there.
+- The settings screen writes the stock `zelda3.ini`, so the presets are the same
+  three styles the macOS launcher offers.
+- `src/opengl.c` is not built on Android; the app uses SDL's renderer. The modern
+  features do not need it, and this port does not expose the optional GLSL shaders.
+
+## Known limits
+
+- `arm64-v8a` only.
+- Settings live in the launcher; the in-game modern menu has no Settings entry.
+- Saves live in the app's private folder. Export from a PC build is not wired up.
+- No iCloud sync (that is Apple-only in this fork).

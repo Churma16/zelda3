@@ -318,7 +318,7 @@ static const struct RendererFuncs kSdlRendererFuncs  = {
 
 void OpenGLRenderer_Create(struct RendererFuncs *funcs, bool use_opengl_es);
 
-#ifdef __IPHONEOS__
+#if defined(__IPHONEOS__) || defined(__ANDROID__)
 static bool g_main_loop_runs;
 // Ours, for the iPad app. iPadOS ends an app in the background with no quit event, so the app
 // asks for the autosave on its way there. It asks for a load when it put newer saves in the folder.
@@ -389,11 +389,11 @@ int main(int argc, char** argv) {
   // Ours: a start after the app's settings screen loads these again too, for a new Link sprite.
   LoadAssets();
   LoadLinkGraphics();
-#ifdef __IPHONEOS__
+#if defined(__IPHONEOS__) || defined(__ANDROID__)
   if (!g_start_again)
 #endif
     ZeldaInitialize();
-#ifdef __IPHONEOS__
+#if defined(__IPHONEOS__) || defined(__ANDROID__)
   // Ours: a wide frame takes the shape of the device's screen, not the shape the setting names.
   SDL_Rect screen;
   if (g_config.extended_aspect_ratio && SDL_InitSubSystem(SDL_INIT_VIDEO) == 0 && SDL_GetDisplayBounds(0, &screen) == 0) {
@@ -455,7 +455,7 @@ int main(int argc, char** argv) {
   int window_width  = custom_size ? g_config.window_width  : g_current_window_scale * g_snes_width;
   int window_height = custom_size ? g_config.window_height : g_current_window_scale * g_snes_height;
 
-#ifdef __IPHONEOS__
+#if defined(__IPHONEOS__) || defined(__ANDROID__)
   // Ours: iPadOS has no desktop OpenGL, so the SDL renderer draws (with Metal). The frame
   // fills the screen, at the screen's full resolution.
   g_win_flags = SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_ALLOW_HIGHDPI;
@@ -523,7 +523,7 @@ int main(int argc, char** argv) {
   uint32 frameCtr = 0;
   bool audiopaused = true;
 
-#ifdef __IPHONEOS__
+#if defined(__IPHONEOS__) || defined(__ANDROID__)
   if (g_start_again) {
     g_start_again = false;
     ZeldaApuLock();
@@ -533,9 +533,11 @@ int main(int argc, char** argv) {
 #endif
   if (g_config.autosave)
     HandleCommand(kKeys_Load + 0, true);
-#ifdef __IPHONEOS__
+#if defined(__IPHONEOS__) || defined(__ANDROID__)
   g_main_loop_runs = true;
+#ifdef __IPHONEOS__
   g_host_has_settings = true;
+#endif
 #endif
 
   while(running) {
@@ -580,7 +582,7 @@ int main(int argc, char** argv) {
 
     CompanionApi_Poll();
 
-#ifdef __IPHONEOS__
+#if defined(__IPHONEOS__) || defined(__ANDROID__)
     // The app asks each frame, and the start menu's Settings entry asks with its flag.
     bool wants_settings = Host_WantsSettings();
     if (wants_settings || g_host_wants_settings) {
@@ -617,7 +619,7 @@ int main(int argc, char** argv) {
     if (g_input1_state & 0xf0)
       g_gamepad_buttons = 0;
     inputs |= g_gamepad_buttons;
-#ifdef __IPHONEOS__
+#if defined(__IPHONEOS__) || defined(__ANDROID__)
     inputs |= Host_TouchButtons();
 #endif
 
@@ -634,7 +636,7 @@ int main(int argc, char** argv) {
       continue;
     }
 
-#ifdef __IPHONEOS__
+#if defined(__IPHONEOS__) || defined(__ANDROID__)
     FitFrameInWindow();
 #endif
     DrawPpuFrameWithPerf();
@@ -836,7 +838,7 @@ static void RumbleGamepads(void) {
   uint32 ms;
   if (!Vibration_Take(&low, &high, &ms))
     return;
-#ifdef __IPHONEOS__
+#if defined(__IPHONEOS__) || defined(__ANDROID__)
   Host_Rumble(low / 65535.0f, high / 65535.0f, ms / 1000.0);
 #else
   for (int i = 0; i < SDL_NumJoysticks(); i++) {

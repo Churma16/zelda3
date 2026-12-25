@@ -1,0 +1,9 @@
+.gradle/
+.gradle-cache/
+local.properties
+app/build/
+app/libs/
+app/src/main/assets/zelda3.ini
+*.iml
+.idea/
+captures/
