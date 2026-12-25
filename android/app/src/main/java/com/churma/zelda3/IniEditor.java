@@ -19,6 +19,7 @@ final class IniEditor {
     static final String MODERN = "modern";
     static final String CLASSIC_WIDESCREEN = "classic_widescreen";
     static final String CLASSIC = "classic";
+    static final String CUSTOM = "custom";
 
     private static final String[] TOGGLES = {
             "ItemSwitchLR", "ShowMaxItemsInYellow", "MoreActiveBombs", "CarryMoreRupees",
@@ -36,7 +37,65 @@ final class IniEditor {
     static String title(String preset) {
         if (CLASSIC_WIDESCREEN.equals(preset)) return "Classic widescreen";
         if (CLASSIC.equals(preset)) return "Classic (SNES 4:3)";
+        if (CUSTOM.equals(preset)) return "Custom";
         return "Modern (all features)";
+    }
+
+    static String getValue(File file, String section, String key, String dflt) {
+        String current = "";
+        try {
+            for (String line : readLines(file)) {
+                String trimmed = line.trim();
+                if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+                    current = trimmed.substring(1, trimmed.length() - 1).trim();
+                } else if (current.equals(section) && !trimmed.isEmpty()
+                        && !trimmed.startsWith("#") && trimmed.contains("=")) {
+                    int eq = line.indexOf('=');
+                    if (line.substring(0, eq).trim().equals(key))
+                        return line.substring(eq + 1).trim();
+                }
+            }
+        } catch (IOException ignored) {
+        }
+        return dflt;
+    }
+
+    static void setValue(File file, String section, String key, String value) throws IOException {
+        List<String> lines = readLines(file);
+        List<String> out = new ArrayList<>();
+        boolean inSection = false, replaced = false, sectionSeen = false;
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+                if (inSection && !replaced) {
+                    out.add(key + " = " + value);
+                    replaced = true;
+                }
+                inSection = trimmed.substring(1, trimmed.length() - 1).trim().equals(section);
+                if (inSection) sectionSeen = true;
+                out.add(line);
+                continue;
+            }
+            if (inSection && !trimmed.isEmpty() && !trimmed.startsWith("#") && trimmed.contains("=")) {
+                int eq = line.indexOf('=');
+                if (line.substring(0, eq).trim().equals(key)) {
+                    out.add(key + " = " + value);
+                    replaced = true;
+                    continue;
+                }
+            }
+            out.add(line);
+        }
+        if (inSection && !replaced) {
+            out.add(key + " = " + value);
+            replaced = true;
+        }
+        if (!sectionSeen) {
+            out.add("");
+            out.add("[" + section + "]");
+            out.add(key + " = " + value);
+        }
+        writeLines(file, out);
     }
 
     static void applyPreset(File file, String preset) throws IOException {

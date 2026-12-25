@@ -71,6 +71,19 @@ static struct RendererFuncs g_renderer_funcs;
 static uint32 g_gamepad_modifiers;
 static uint16 g_gamepad_last_cmd[kGamepadBtn_Count];
 
+#if defined(__ANDROID__)
+// Requests from the Android game menu. They are applied on the game thread, once per frame.
+volatile int g_android_save_slot = -1;
+volatile int g_android_load_slot = -1;
+volatile int g_android_cheat = 0;
+
+void Android_RequestSaveState(int slot) { g_android_save_slot = slot; }
+void Android_RequestLoadState(int slot) { g_android_load_slot = slot; }
+void Android_RequestCheat(int code) { g_android_cheat = code; }
+void Android_SetInvincible(int on) { g_config.invincible = on != 0; }
+void Android_SetPaused(int on) { g_paused = on != 0; }
+#endif
+
 void NORETURN Die(const char *error) {
 #if defined(NDEBUG) && defined(_WIN32)
   SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, kWindowTitle, error, NULL);
@@ -579,6 +592,21 @@ int main(int argc, char** argv) {
         break;
       }
     }
+
+#if defined(__ANDROID__)
+    if (g_android_save_slot >= 0) {
+      SaveLoadSlot(kSaveLoad_Save, g_android_save_slot);
+      g_android_save_slot = -1;
+    }
+    if (g_android_load_slot >= 0) {
+      SaveLoadSlot(kSaveLoad_Load, g_android_load_slot);
+      g_android_load_slot = -1;
+    }
+    if (g_android_cheat) {
+      PatchCommand((char)g_android_cheat);
+      g_android_cheat = 0;
+    }
+#endif
 
     CompanionApi_Poll();
 

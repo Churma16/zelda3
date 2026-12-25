@@ -77,6 +77,7 @@ typedef struct Config {
   bool controller_vibration;  // the gamepad vibrates with what happens in the game
   bool wide_title;  // the title screen's picture goes on at both sides of a wide screen
   uint16 companion_api;  // the companion API's port on 127.0.0.1; 0 is off
+  bool invincible;  // cheat: Link takes no damage
 
   const char *link_graphics;
   char *memory_buffer;

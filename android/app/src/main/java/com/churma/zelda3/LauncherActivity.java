@@ -37,7 +37,7 @@ public class LauncherActivity extends Activity {
     private static final String PREFS = "zelda3";
     private static final String PREF_PRESET = "preset";
     private static final String PREF_VERSION = "version";
-    private static final String VERSION = "0.6";
+    private static final String VERSION = "0.7";
 
     private File dir;
     private TextView status;
@@ -198,7 +198,7 @@ public class LauncherActivity extends Activity {
             status.append("\nThe app crashed last time; tap Logs to see why.");
         if (playButton != null) playButton.setEnabled(hasAssets || hasRom);
         if (presetButton != null)
-            presetButton.setText("Features: " + IniEditor.title(currentPreset()) + " (tap to change)");
+            presetButton.setText("Settings: " + IniEditor.title(currentPreset()));
     }
 
     private void chooseRom() {
@@ -355,24 +355,7 @@ public class LauncherActivity extends Activity {
     }
 
     private void choosePreset() {
-        final String[] keys = {IniEditor.MODERN, IniEditor.CLASSIC_WIDESCREEN, IniEditor.CLASSIC};
-        final String[] items = {"Modern (all features)", "Classic widescreen", "Classic (SNES 4:3)"};
-        new AlertDialog.Builder(this)
-                .setTitle("Features")
-                .setItems(items, (dialog, which) -> applyPreset(keys[which]))
-                .show();
-    }
-
-    private void applyPreset(String preset) {
-        File ini = new File(dir, "zelda3.ini");
-        try {
-            IniEditor.applyPreset(ini, preset);
-            prefs().edit().putString(PREF_PRESET, preset).apply();
-            updateState();
-            Toast.makeText(this, "Saved. It applies the next time the game starts.", Toast.LENGTH_LONG).show();
-        } catch (Exception e) {
-            Toast.makeText(this, "Could not save the settings: " + e.getMessage(), Toast.LENGTH_LONG).show();
-        }
+        startActivity(new Intent(this, SettingsActivity.class));
     }
 
     private void showError(String title, String message) {

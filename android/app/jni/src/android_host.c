@@ -38,3 +38,44 @@ Java_com_churma_zelda3_GameActivity_nativeSetTouchButtons(JNIEnv *env, jclass cl
   (void)clazz;
   g_touch_buttons = mask;
 }
+
+extern void Android_RequestSaveState(int slot);
+extern void Android_RequestLoadState(int slot);
+extern void Android_RequestCheat(int code);
+extern void Android_SetInvincible(int on);
+extern void Android_SetPaused(int on);
+
+JNIEXPORT void JNICALL
+Java_com_churma_zelda3_GameActivity_nativeSaveState(JNIEnv *env, jclass clazz, jint slot) {
+  (void)env;
+  (void)clazz;
+  Android_RequestSaveState(slot);
+}
+
+JNIEXPORT void JNICALL
+Java_com_churma_zelda3_GameActivity_nativeLoadState(JNIEnv *env, jclass clazz, jint slot) {
+  (void)env;
+  (void)clazz;
+  Android_RequestLoadState(slot);
+}
+
+JNIEXPORT void JNICALL
+Java_com_churma_zelda3_GameActivity_nativeCheat(JNIEnv *env, jclass clazz, jint code) {
+  (void)env;
+  (void)clazz;
+  Android_RequestCheat(code);
+}
+
+JNIEXPORT void JNICALL
+Java_com_churma_zelda3_GameActivity_nativeSetInvincible(JNIEnv *env, jclass clazz, jboolean on) {
+  (void)env;
+  (void)clazz;
+  Android_SetInvincible(on ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL
+Java_com_churma_zelda3_GameActivity_nativeSetPaused(JNIEnv *env, jclass clazz, jboolean on) {
+  (void)env;
+  (void)clazz;
+  Android_SetPaused(on ? 1 : 0);
+}

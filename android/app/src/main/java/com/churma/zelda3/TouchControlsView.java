@@ -33,6 +33,16 @@ public class TouchControlsView extends View {
     private final SparseIntArray pointers = new SparseIntArray();
     private final List<Circle> circles = new ArrayList<>();
     private final List<Rect> rects = new ArrayList<>();
+    private final RectF menuRect = new RectF();
+    private OnMenuListener menuListener;
+
+    interface OnMenuListener {
+        void onMenu();
+    }
+
+    void setMenuListener(OnMenuListener listener) {
+        menuListener = listener;
+    }
 
     private float dpadCx, dpadCy, dpadRadius;
     private int buttons;
@@ -56,6 +66,8 @@ public class TouchControlsView extends View {
         rects.clear();
 
         float margin = dp(18);
+        float menuW = dp(82), menuH = dp(34);
+        menuRect.set((w - menuW) / 2f, margin, (w + menuW) / 2f, margin + menuH);
         dpadRadius = Math.max(dp(95), Math.min(w, h) * 0.20f);
         dpadCx = margin + dpadRadius;
         dpadCy = h - margin - dpadRadius;
@@ -85,6 +97,11 @@ public class TouchControlsView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN
+                && menuRect.contains(event.getX(), event.getY())) {
+            if (menuListener != null) menuListener.onMenu();
+            return true;
+        }
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN:
@@ -150,6 +167,19 @@ public class TouchControlsView extends View {
         drawDpad(canvas);
         for (Circle circle : circles) drawCircle(canvas, circle);
         for (Rect rect : rects) drawRect(canvas, rect);
+        drawMenu(canvas);
+    }
+
+    private void drawMenu(Canvas canvas) {
+        float radius = Math.min(menuRect.width(), menuRect.height()) * 0.3f;
+        fillPaint.setColor(0x33000000);
+        strokePaint.setColor(0x99FFFFFF);
+        canvas.drawRoundRect(menuRect, radius, radius, fillPaint);
+        canvas.drawRoundRect(menuRect, radius, radius, strokePaint);
+        textPaint.setColor(0xE6FFFFFF);
+        textPaint.setTextSize(menuRect.height() * 0.42f);
+        canvas.drawText("MENU", menuRect.centerX(),
+                menuRect.centerY() - (textPaint.ascent() + textPaint.descent()) / 2f, textPaint);
     }
 
     private void drawDpad(Canvas canvas) {

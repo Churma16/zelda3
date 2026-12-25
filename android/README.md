@@ -33,6 +33,17 @@ every push that touches the app or the game sources. Debug builds use the public
 Touch controls are on screen: a D-pad, A/B/X/Y, L/R, Start and Select. A Bluetooth
 or USB controller also works, including vibration.
 
+## Settings, cheats and save states
+
+- **Settings** in the launcher: presets plus per-feature toggles for the modern
+  features, the upstream QoL features and **Invincible**. Changes are written to
+  `zelda3.ini` and apply the next time the game starts.
+- **MENU** on the touch overlay opens the in-game menu:
+  - **Save state** / **Load state**: four slots in `saves/save0..3.sav`.
+  - **Cheats**: refill health, all keys, all equipment, walk through walls, and
+    an Invincible toggle that applies immediately and is saved to the ini.
+  The game pauses while the menu is open.
+
 ## Saves
 
 The game keeps its three save files in `saves/sram.dat` (8192 bytes), the same
