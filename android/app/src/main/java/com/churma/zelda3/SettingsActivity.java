@@ -101,18 +101,22 @@ public class SettingsActivity extends Activity {
             toggle("General", "Autosave", "Autosave"),
     };
 
+    private static final String LAYOUT_DEFAULT =
+            "DpadUp,DpadDown,DpadLeft,DpadRight,Back,Start,B,A,Y,X,Lb,Rb";
+    private static final String LAYOUT_XBOX_ACTION =
+            "DpadUp,DpadDown,DpadLeft,DpadRight,Back,Start,A,X,B,Y,Lb,Rb";
+    private static final String LAYOUT_XBOX_LABELS =
+            "DpadUp,DpadDown,DpadLeft,DpadRight,Back,Start,A,B,X,Y,Lb,Rb";
+
     private static final Setting[] CONTROLS = {
             choice("GamepadMap", "Controls", "Controller layout",
-                    new String[]{
-                            "DpadUp,DpadDown,DpadLeft,DpadRight,Back,Start,B,A,Y,X,Lb,Rb",
-                            "DpadUp,DpadDown,DpadLeft,DpadRight,Back,Start,A,X,B,Y,Lb,Rb",
-                            "DpadUp,DpadDown,DpadLeft,DpadRight,Back,Start,A,B,X,Y,Lb,Rb"
-                    },
+                    new String[]{LAYOUT_DEFAULT, LAYOUT_XBOX_ACTION, LAYOUT_XBOX_LABELS},
                     new String[]{
                             "Default (positional)",
-                            "Xbox action (X attack, Y item, A dash, B map)",
+                            "Xbox action (X attack, Y item, A dash, B map/back)",
                             "Xbox labels (A confirm, B back, X map)"
                     }),
+            toggle("General", "ContextualBack", "B = back in menus (Xbox action)"),
     };
 
     private static final Setting[] COMPANION = {
@@ -260,6 +264,7 @@ public class SettingsActivity extends Activity {
                     .setItems(setting.labels, (dialog, which) -> {
                         write(setting, setting.values[which]);
                         pick.setText(setting.labels[which]);
+                        if ("Controls".equals(setting.key)) recreate();
                     })
                     .show());
             row.addView(pick);
@@ -277,6 +282,10 @@ public class SettingsActivity extends Activity {
     private void write(Setting setting, String value) {
         try {
             IniEditor.setValue(ini, setting.section, setting.key, value);
+            if ("GamepadMap".equals(setting.section) && "Controls".equals(setting.key)) {
+                IniEditor.setValue(ini, "General", "ContextualBack",
+                        LAYOUT_XBOX_ACTION.equals(value) ? "1" : "0");
+            }
             prefs().edit().putString(PREF_PRESET, IniEditor.CUSTOM).apply();
             status.setText("Saved. Restart the game to apply.");
         } catch (Exception e) {

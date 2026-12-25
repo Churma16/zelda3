@@ -48,8 +48,10 @@ or USB controller also works, including vibration.
   brings them back. Turn this off in **Settings → Android**.
 - **Controller layout** in **Settings → Controls**:
   - **Default (positional)**: A = bottom, B = right, X = left, Y = top, as on the SNES.
-  - **Xbox action**: X = attack, Y = use item, A = action/dash, B = map,
-    LB/RB = L/R, Start = menu, Back = Select.
+  - **Xbox action**: X = attack, Y = use item, A = action/dash, B = map in
+    play and **back/cancel** while a menu, file select, map, item bar or text box
+    is open (the **B = back in menus** toggle, on for this layout). LB/RB = L/R,
+    Start = menu, Back = Select.
   - **Xbox labels**: A = confirm/action, B = back/cancel (and the sword in
     gameplay), X = map, Y = item, LB/RB = L/R, Start = menu.
   The SNES B button is both the sword and the menu cancel, so "B = back" also

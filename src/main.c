@@ -69,6 +69,7 @@ static int g_snes_width, g_snes_height;
 static int g_sdl_audio_mixer_volume = SDL_MIX_MAXVOLUME;
 static struct RendererFuncs g_renderer_funcs;
 static uint32 g_gamepad_modifiers;
+static uint32 g_gamepad_raw;
 static uint16 g_gamepad_last_cmd[kGamepadBtn_Count];
 
 #if defined(__ANDROID__)
@@ -82,6 +83,15 @@ void Android_RequestLoadState(int slot) { g_android_load_slot = slot; }
 void Android_RequestCheat(int code) { g_android_cheat = code; }
 void Android_SetInvincible(int on) { g_config.invincible = on != 0; }
 void Android_SetPaused(int on) { g_paused = on != 0; }
+
+// True while the game shows a menu, the file select, the map, the item bar or a text box.
+static bool Android_ContextMenuOrText(void) {
+  if (main_module_index == 5 || main_module_index == 14) return true;  // text box, menu/map
+  if (main_module_index >= 1 && main_module_index <= 4) return true;   // file select
+  if (ItemBar_IsOpen()) return true;
+  if (DetailedMap_IsOpen()) return true;
+  return false;
+}
 #endif
 
 void NORETURN Die(const char *error) {
@@ -650,6 +660,23 @@ int main(int argc, char** argv) {
 #if defined(__IPHONEOS__) || defined(__ANDROID__)
     inputs |= Host_TouchButtons();
 #endif
+#if defined(__ANDROID__)
+    // Contextual B (Xbox action layout): B is the map in play, but back/cancel while a
+    // menu, file select, map, item bar or text box is up. Wait for a release if B was the
+    // button that opened the menu, so it does not close it on the same press.
+    if (g_config.contextual_back) {
+      static bool prev_menu, wait_release;
+      bool menu = Android_ContextMenuOrText();
+      bool b_down = (g_gamepad_raw & (1u << kGamepadBtn_B)) != 0;
+      if (menu && !prev_menu) wait_release = b_down;
+      if (!b_down) wait_release = false;
+      if (menu && b_down && !wait_release) {
+        inputs &= ~0x200;  // SNES X (the map on B in the Xbox action layout)
+        inputs |= 0x1;     // SNES B (back/cancel)
+      }
+      prev_menu = menu;
+    }
+#endif
 
     inputs = Zoom_SelectButtons(inputs, g_config.select_zoom);
     Zoom_Animate();
@@ -907,6 +934,12 @@ static int RemapSdlButton(int button) {
 }
 
 static void HandleGamepadInput(int button, bool pressed) {
+  if (button >= 0 && button < 32) {
+    if (pressed)
+      g_gamepad_raw |= 1u << button;
+    else
+      g_gamepad_raw &= ~(1u << button);
+  }
   if (!!(g_gamepad_modifiers & (1 << button)) == pressed)
     return;
   g_gamepad_modifiers ^= 1 << button;
