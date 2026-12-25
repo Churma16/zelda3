@@ -13,7 +13,7 @@ mkdir -p "$game/saves"
 cp zelda3.ini zelda3.sfc zelda3_assets.dat "$game/"
 cp -R saves/ref "$game/saves/"
 failed=""
-for check in classic.sh rumble.py landing.py doors.py; do
+for check in classic.sh rumble.py landing.py doors.py seamless.py lockon.py horse.py maps.py; do
   echo "== $check"
   "tools/tests/$check" "$game" || failed="$failed $check"
 done

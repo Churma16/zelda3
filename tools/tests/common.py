@@ -1,4 +1,4 @@
-"""Shared by doors.py and landing.py: the game folder, the Modern settings and the runner."""
+"""Shared by the checks: the game folder, the Modern settings, the runner and its pictures."""
 import os, re, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 
@@ -28,5 +28,16 @@ def play(config, save, script, *options):
 
 
 def in_parallel(run, jobs):
-    with ThreadPoolExecutor(4) as pool:
+    with ThreadPoolExecutor(max(4, os.cpu_count() // 2)) as pool:
         return list(pool.map(lambda job: run(*job), jobs))
+
+
+def weather(area):  # Death Mountain, its Dark World side, and Misery Mire
+    return next((k for k, areas in enumerate(({3, 5, 7}, {0x43, 0x45, 0x47}, {0x70})) if area in areas), None)
+
+
+def picture(path):  # width, height, and the pixels
+    with open(path, 'rb') as f:
+        data = f.read()
+    w, h = (int.from_bytes(data[k:k + 4], 'little', signed=True) for k in (18, 22))
+    return w, -h, memoryview(data)[54:].cast('I')

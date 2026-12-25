@@ -863,6 +863,8 @@ static void OwCam_PanAxis(bool vert, int m, bool seam) {
                     OverworldCameraBoundaryCheck(0, d > 0 ? 6 : 4, d, 4);
   if (!moved)
     return;
+  if (seam)
+    Seamless_CameraPanned();
   // Sprites at the edge that comes into view wake up, and the overlay layer follows.
   byte_7E069E[vert ? 0 : 1] += moved;
   uint8 oi = BYTE(overlay_index);

@@ -196,7 +196,7 @@ The rest is in the `[KeyMap]` part of `zelda3.ini`.
 
 ## Test it
 
-`tools/tests/run.sh` builds the game and plays it with no window. It compares 72 pictures with the upstream game, compares the RAM with your ROM's own code, and checks rumble, landings, and dungeon doors. It needs your ROM. See [tools/tests/README.md](tools/tests/README.md).
+`tools/tests/run.sh` builds the game and plays it with no window. It compares 72 pictures with the upstream game, compares the RAM with your ROM's own code, and checks rumble, landings, dungeon doors, the seamless overworld, the lock-on, the horse, and the maps. It needs your ROM and takes about a minute and a half. See [tools/tests/README.md](tools/tests/README.md).
 
 The launcher's own tests need no ROM: `cd launcher && swift test`.
 

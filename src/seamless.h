@@ -21,6 +21,8 @@ bool Seamless_AllowEdgeTransition(int dir);
 bool Seamless_EdgeOpen(int side);
 // Game logic: the camera must come back inside the area before an edge transition.
 bool Seamless_CameraReturns(void);
+// The camera moved with no walk of Link's: the game did not load the new edge.
+void Seamless_CameraPanned(void);
 // Game logic: does the BG2 tilemap in VRAM hold this cell of the map16 buffer (a byte offset)?
 // A cell of another area in the window does not have a tilemap slot of its own.
 bool Seamless_TilemapHasCell(uint16 pos);

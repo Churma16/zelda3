@@ -187,6 +187,10 @@ bool Seamless_CameraReturns(void) {
   return Seamless_Active() && (seam_state & 2) != 0;
 }
 
+void Seamless_CameraPanned(void) {
+  seam_state |= 4;  // Seam_FixNativeTilemap draws the tilemap again
+}
+
 // The camera is where the original game can have it in this area.
 static bool Seam_CameraInArea(void) {
   int x = BG2HOFS_copy2, y = BG2VOFS_copy2, m = ow_cam_margin;

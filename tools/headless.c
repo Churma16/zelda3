@@ -183,6 +183,7 @@ static void PrintState(int frame) {
 
 // One line with the live sprites: slot:type@area(x,y), and the overlords. A '!' marks a
 // sprite of another area whose sprite graphics or palette differ from the current area's.
+// "=N" is its sprite_state when that is not 9, the normal one (6 dies, 8 starts).
 static void PrintSprites(int frame) {
   int cur = BYTE(overworld_screen_index);
   printf("frame %d: area %02x cam %d,%d sprites", frame, cur, BG2HOFS_copy2, BG2VOFS_copy2);
@@ -195,6 +196,8 @@ static void PrintSprites(int frame) {
          overworld_sprite_palettes[r] != overworld_sprite_palettes[cur]);
     printf(" %d:%02x@%02x(%d,%d)%s", k, sprite_type[k], sprite_room[k],
            sprite_x_lo[k] | sprite_x_hi[k] << 8, sprite_y_lo[k] | sprite_y_hi[k] << 8, other ? "!" : "");
+    if (sprite_state[k] != 9)
+      printf("=%d", sprite_state[k]);
   }
   printf(" | overlords");
   for (int k = 7; k >= 0; k--) {

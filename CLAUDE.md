@@ -31,7 +31,7 @@ This file is for people and coding agents who change the code. `README.md` is fo
 - Do not copy code from ZeldaAlttPSNESRecomp: its license is PolyForm Noncommercial. Ideas only.
 - Most files in `src/` use CRLF. Edit them byte-exact; a text-mode rewrite turns the whole file into a diff.
 - The Makefile has no header dependencies. After a header change run `rm src/*.o && make`.
-- Test without a window: `tools/headless.sh` builds `tools/headless_zelda3` (scripted joypad, BMP screenshots, `--verify` RAM compare against the ROM). Run it in a scratch copy of the game folder, never in the repo. Steps are in the tracker.
+- Test without a window: `tools/headless.sh` builds `tools/headless_zelda3` (scripted joypad, BMP screenshots, `--verify` RAM compare against the ROM). Run it in a scratch copy of the game folder, never in the repo. Steps are in the tracker. The repeatable checks: `tools/tests/run.sh` (all, a minute and a half; what each proves is in `tools/tests/README.md`). Run them after a change in `src/` or `snes/`.
 
 ## Launcher (`launcher/`)
 

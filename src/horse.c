@@ -878,7 +878,7 @@ void Horse_Describe(char *buf, size_t size) {
   snprintf(buf, size, "%s world %x dir %d at %d,%d rise %d goal %d:%d,%d lost %d spent %d%s leap %d ground %02x", kModes[g_horse.mode & 3],
            g_horse.world, g_horse.dir, g_horse.x, g_horse.y, g_horse.rise, g_horse.has_goal,
            g_horse.goal_x, g_horse.goal_y, g_horse.lost, g_horse.spent, g_horse.tired ? " tired" : "", g_horse.leap,
-           Horse_Outdoors() ? Overworld_GetTileAttributeAtLocation((link_x_coord + 8) >> 3, (link_y_coord + 16) & ~7) : 0);
+           Horse_Outdoors() && Horse_GroundKnown(g_horse.x + 8, g_horse.y + 16) ? Overworld_GetTileAttributeAtLocation((g_horse.x + 8) >> 3, (g_horse.y + 16) & ~7) : 0);
 }
 
 // ---- Drawing
