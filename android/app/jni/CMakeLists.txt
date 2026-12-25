@@ -14,7 +14,7 @@ add_subdirectory(${SDL_DIR} SDL2 EXCLUDE_FROM_ALL)
 file(GLOB ZELDA3_SOURCES CONFIGURE_DEPENDS
   ${ZELDA3_DIR}/src/*.c
   ${ZELDA3_DIR}/snes/*.c)
-list(FILTER ZELDA3_SOURCES EXCLUDE REGEX "/src/opengl\\.c$")
+list(FILTER ZELDA3_SOURCES EXCLUDE REGEX "/src/(opengl|glsl_shader)\\.c$")
 
 add_library(main SHARED
   src/android_main.c
