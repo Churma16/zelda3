@@ -1,8 +1,11 @@
 package com.churma.zelda3;
 
 import android.app.AlertDialog;
+import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.hardware.input.InputManager;
 import android.os.Bundle;
+import android.view.InputDevice;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -20,6 +23,26 @@ public class GameActivity extends SDLActivity {
     private TouchControlsView touchControls;
     private boolean invincible;
     private boolean menuOpen;
+    private InputManager inputManager;
+    private boolean controllerConnected;
+    private boolean hideTouchWithController;
+
+    private final InputManager.InputDeviceListener inputDeviceListener = new InputManager.InputDeviceListener() {
+        @Override
+        public void onInputDeviceAdded(int deviceId) {
+            updateControllerState(true);
+        }
+
+        @Override
+        public void onInputDeviceRemoved(int deviceId) {
+            updateControllerState(true);
+        }
+
+        @Override
+        public void onInputDeviceChanged(int deviceId) {
+            updateControllerState(true);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -33,6 +56,9 @@ public class GameActivity extends SDLActivity {
 
         Diag.step(this, "Game.onCreate");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        inputManager = (InputManager) getSystemService(INPUT_SERVICE);
+        hideTouchWithController = getSharedPreferences("zelda3", MODE_PRIVATE)
+                .getBoolean("hideTouchWithController", true);
 
         try {
             invincible = "1".equals(IniEditor.getValue(
@@ -68,9 +94,42 @@ public class GameActivity extends SDLActivity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (inputManager != null) {
+            inputManager.registerInputDeviceListener(inputDeviceListener, null);
+            updateControllerState(true);
+        }
+    }
+
+    @Override
     protected void onPause() {
+        if (inputManager != null) inputManager.unregisterInputDeviceListener(inputDeviceListener);
         if (touchControls != null) touchControls.releaseAll();
         super.onPause();
+    }
+
+    private void updateControllerState(boolean notify) {
+        boolean connected = false;
+        if (inputManager != null) {
+            for (int id : inputManager.getInputDeviceIds()) {
+                InputDevice device = inputManager.getInputDevice(id);
+                if (device == null) continue;
+                int sources = device.getSources();
+                if ((sources & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                        || (sources & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) {
+                    connected = true;
+                    break;
+                }
+            }
+        }
+        if (connected == controllerConnected) return;
+        controllerConnected = connected;
+        if (touchControls != null)
+            touchControls.setControlsHidden(hideTouchWithController && connected);
+        if (notify && hideTouchWithController)
+            toast(connected ? "Controller connected — touch controls hidden"
+                    : "Controller disconnected — touch controls shown");
     }
 
     @Override

@@ -43,6 +43,9 @@ or USB controller also works, including vibration.
   - **Cheats**: refill health, all keys, all equipment, walk through walls, and
     an Invincible toggle that applies immediately and is saved to the ini.
   The game pauses while the menu is open.
+- **Controller detection**: when an external gamepad/joystick is connected, the
+  on-screen buttons are hidden and only the MENU button stays. Disconnecting it
+  brings them back. Turn this off in **Settings → Android**.
 
 ## Saves
 

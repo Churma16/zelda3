@@ -153,6 +153,7 @@ public class SettingsActivity extends Activity {
         addGroup(root, "Maps and secrets", MAPS);
         addGroup(root, "Quality of life", QOL);
         addGroup(root, "Companion app", COMPANION);
+        addAndroidGroup(root);
 
         return scroll;
     }
@@ -171,6 +172,36 @@ public class SettingsActivity extends Activity {
             }
         });
         root.addView(button, buttonParams());
+    }
+
+    private void addAndroidGroup(LinearLayout root) {
+        TextView header = new TextView(this);
+        header.setText("Android");
+        header.setTextColor(Color.rgb(232, 184, 74));
+        header.setTextSize(15);
+        header.setPadding(0, dp(18), 0, dp(6));
+        root.addView(header);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(4), 0, dp(4));
+
+        TextView label = new TextView(this);
+        label.setText("Hide touch controls with a controller");
+        label.setTextColor(Color.WHITE);
+        label.setTextSize(15);
+        label.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(label);
+
+        Switch toggle = new Switch(this);
+        toggle.setChecked(prefs().getBoolean("hideTouchWithController", true));
+        toggle.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            prefs().edit().putBoolean("hideTouchWithController", isChecked).apply();
+            status.setText("Saved. Applies the next time the game starts.");
+        });
+        row.addView(toggle);
+        root.addView(row);
     }
 
     private void addGroup(LinearLayout root, String name, Setting[] settings) {

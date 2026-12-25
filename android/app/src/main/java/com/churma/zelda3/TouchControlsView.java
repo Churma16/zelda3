@@ -35,6 +35,7 @@ public class TouchControlsView extends View {
     private final List<Rect> rects = new ArrayList<>();
     private final RectF menuRect = new RectF();
     private OnMenuListener menuListener;
+    private boolean controlsHidden;
 
     interface OnMenuListener {
         void onMenu();
@@ -42,6 +43,13 @@ public class TouchControlsView extends View {
 
     void setMenuListener(OnMenuListener listener) {
         menuListener = listener;
+    }
+
+    void setControlsHidden(boolean hidden) {
+        if (controlsHidden == hidden) return;
+        controlsHidden = hidden;
+        if (hidden) pointers.clear();
+        invalidate();
     }
 
     private float dpadCx, dpadCy, dpadRadius;
@@ -102,6 +110,7 @@ public class TouchControlsView extends View {
             if (menuListener != null) menuListener.onMenu();
             return true;
         }
+        if (controlsHidden) return true;
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN:
@@ -164,9 +173,11 @@ public class TouchControlsView extends View {
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        drawDpad(canvas);
-        for (Circle circle : circles) drawCircle(canvas, circle);
-        for (Rect rect : rects) drawRect(canvas, rect);
+        if (!controlsHidden) {
+            drawDpad(canvas);
+            for (Circle circle : circles) drawCircle(canvas, circle);
+            for (Rect rect : rects) drawRect(canvas, rect);
+        }
         drawMenu(canvas);
     }
 
