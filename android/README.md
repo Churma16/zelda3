@@ -33,6 +33,18 @@ every push that touches the app or the game sources. Debug builds use the public
 Touch controls are on screen: a D-pad, A/B/X/Y, L/R, Start and Select. A Bluetooth
 or USB controller also works, including vibration.
 
+## Saves
+
+The game keeps its three save files in `saves/sram.dat` (8192 bytes), the same
+format as an SNES `.srm`. **Import save** accepts an 8 KB `sram.dat` or `.srm`
+(a file with a 512-byte copier header also works); the previous save is kept as
+`saves/sram.dat.before-import`. **Export save** writes the current `sram.dat` to
+the location you choose.
+
+The modern features also keep map, horse and secret data in
+`saves/modern-slot1..3.dat`. Importing only `sram.dat` leaves those empty for that
+save; the game fills them as you play.
+
 ## How it is put together
 
 - `app/jni/src/android_main.c` is `SDL_main`: it moves into the app's files folder
@@ -54,5 +66,6 @@ or USB controller also works, including vibration.
 - Settings live in the launcher; the in-game modern menu has no Settings entry.
 - If the app stops, tap **Logs** in the launcher: it shows `crash.txt` and the
   game's own `last_output.log`.
-- Saves live in the app's private folder. Export from a PC build is not wired up.
+- Saves live in the app's private folder; use **Import save** / **Export save**
+  to move `sram.dat` in and out.
 - No iCloud sync (that is Apple-only in this fork).

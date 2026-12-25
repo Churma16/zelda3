@@ -18,6 +18,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -31,10 +32,12 @@ import java.util.List;
 
 public class LauncherActivity extends Activity {
     private static final int REQ_ROM = 1;
+    private static final int REQ_IMPORT_SAVE = 2;
+    private static final int REQ_EXPORT_SAVE = 3;
     private static final String PREFS = "zelda3";
     private static final String PREF_PRESET = "preset";
     private static final String PREF_VERSION = "version";
-    private static final String VERSION = "0.5";
+    private static final String VERSION = "0.6";
 
     private File dir;
     private TextView status;
@@ -141,6 +144,16 @@ public class LauncherActivity extends Activity {
         playButton.setOnClickListener(v -> play());
         root.addView(playButton, buttonParams());
 
+        Button importSaveButton = new Button(this);
+        importSaveButton.setText("Import save (sram.dat / .srm)");
+        importSaveButton.setOnClickListener(v -> chooseImportSave());
+        root.addView(importSaveButton, buttonParams());
+
+        Button exportSaveButton = new Button(this);
+        exportSaveButton.setText("Export save");
+        exportSaveButton.setOnClickListener(v -> chooseExportSave());
+        root.addView(exportSaveButton, buttonParams());
+
         presetButton = new Button(this);
         presetButton.setOnClickListener(v -> choosePreset());
         root.addView(presetButton, buttonParams());
@@ -198,8 +211,89 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_ROM && resultCode == RESULT_OK && data != null && data.getData() != null)
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        if (requestCode == REQ_ROM) {
             copyRom(data.getData());
+        } else if (requestCode == REQ_IMPORT_SAVE) {
+            importSave(data.getData());
+        } else if (requestCode == REQ_EXPORT_SAVE) {
+            exportSave(data.getData());
+        }
+    }
+
+    private void chooseImportSave() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        startActivityForResult(intent, REQ_IMPORT_SAVE);
+    }
+
+    private void chooseExportSave() {
+        File save = new File(dir, "saves/sram.dat");
+        if (!save.exists()) {
+            showError("Export save", "No save yet. Play the game and save once.");
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/octet-stream");
+        intent.putExtra(Intent.EXTRA_TITLE, "sram.dat");
+        startActivityForResult(intent, REQ_EXPORT_SAVE);
+    }
+
+    private void importSave(Uri uri) {
+        status.setText("Importing save…");
+        new Thread(() -> {
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) throw new IOException("cannot open the file");
+                byte[] all = readAll(in);
+                int skip = all.length == 8192 ? 0 : all.length == 8192 + 512 ? 512 : -1;
+                if (skip < 0)
+                    throw new IOException("expected a 8192-byte .srm or sram.dat; this file has "
+                            + all.length + " bytes");
+
+                File saves = new File(dir, "saves");
+                if (!saves.isDirectory() && !saves.mkdirs())
+                    throw new IOException("cannot create the saves folder");
+
+                File dst = new File(saves, "sram.dat");
+                if (dst.exists()) {
+                    File backup = new File(saves, "sram.dat.before-import");
+                    backup.delete();
+                    if (!dst.renameTo(backup))
+                        throw new IOException("cannot back up the old save");
+                }
+
+                File tmp = new File(saves, "sram.import.tmp");
+                try (OutputStream out = new FileOutputStream(tmp)) {
+                    out.write(all, skip, 8192);
+                }
+                if (!tmp.renameTo(dst))
+                    throw new IOException("cannot save the imported file");
+
+                runOnUiThread(() -> {
+                    status.setText("Save imported. Start the game and choose the file.");
+                    updateState();
+                    Toast.makeText(this, "Save imported.", Toast.LENGTH_LONG).show();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> showError("Import failed", e.getMessage()));
+            }
+        }).start();
+    }
+
+    private void exportSave(Uri uri) {
+        File save = new File(dir, "saves/sram.dat");
+        new Thread(() -> {
+            try (InputStream in = new FileInputStream(save);
+                 OutputStream out = getContentResolver().openOutputStream(uri)) {
+                if (out == null) throw new IOException("cannot open the destination");
+                copy(in, out);
+                runOnUiThread(() -> Toast.makeText(this, "Save exported.", Toast.LENGTH_LONG).show());
+            } catch (Exception e) {
+                runOnUiThread(() -> showError("Export failed", e.getMessage()));
+            }
+        }).start();
     }
 
     private void copyRom(Uri uri) {
@@ -401,6 +495,12 @@ public class LauncherActivity extends Activity {
 
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private static byte[] readAll(InputStream in) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        copy(in, out);
+        return out.toByteArray();
     }
 
     private static long copy(InputStream in, OutputStream out) throws IOException {
