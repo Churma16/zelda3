@@ -30,6 +30,7 @@ public class GameActivity extends SDLActivity {
     private static volatile boolean settingsResultKnown;
     private static volatile boolean activityResumed;
     private static volatile boolean windowFocused;
+    private static volatile int pauseGeneration;
 
     private TouchControlsView touchControls;
     private boolean invincible;
@@ -39,6 +40,7 @@ public class GameActivity extends SDLActivity {
     private boolean controllerConnected;
     private boolean hideTouchWithController;
     private volatile boolean settingsFromMenu;
+    private int settingsRequestGeneration;
 
     private final InputManager.InputDeviceListener inputDeviceListener = new InputManager.InputDeviceListener() {
         @Override
@@ -128,6 +130,7 @@ public class GameActivity extends SDLActivity {
 
     @Override
     protected void onPause() {
+        pauseGeneration++;
         activityResumed = false;
         if (inputManager != null) inputManager.unregisterInputDeviceListener(inputDeviceListener);
         if (touchControls != null) touchControls.releaseAll();
@@ -228,12 +231,14 @@ public class GameActivity extends SDLActivity {
     }
 
     private void requestSettingsFromMenu() {
+        final int generation = ++settingsRequestGeneration;
         settingsFromMenu = true;
         AlertDialog dialog = gameMenuDialog;
         if (dialog != null) dialog.dismiss();
         nativeRequestSettings();
         getWindow().getDecorView().postDelayed(() -> {
-            if (settingsFromMenu && settingsLatch == null && activityResumed) {
+            if (settingsFromMenu && settingsRequestGeneration == generation
+                    && settingsLatch == null && activityResumed) {
                 settingsFromMenu = false;
                 nativeSetPaused(false);
             }
@@ -348,6 +353,7 @@ public class GameActivity extends SDLActivity {
         }
         final GameActivity target = activity;
         final CountDownLatch latch = new CountDownLatch(1);
+        final int pauseAtLaunch = pauseGeneration;
         settingsChanged = false;
         settingsResultKnown = false;
         settingsLatch = latch;
@@ -360,7 +366,7 @@ public class GameActivity extends SDLActivity {
             try {
                 target.startActivityForResult(new Intent(target, SettingsActivity.class), REQ_SETTINGS);
                 target.getWindow().getDecorView().postDelayed(
-                        () -> failLostSettingsLaunch(latch), 1000);
+                        () -> failLostSettingsLaunch(latch, pauseAtLaunch), 5000);
             } catch (Throwable t) {
                 Diag.crash(target, t);
                 settingsResultKnown = false;
@@ -385,8 +391,9 @@ public class GameActivity extends SDLActivity {
         }
     }
 
-    private static void failLostSettingsLaunch(CountDownLatch latch) {
-        if (settingsLatch == latch && !settingsResultKnown && activityResumed) {
+    private static void failLostSettingsLaunch(CountDownLatch latch, int pauseAtLaunch) {
+        if (settingsLatch == latch && !settingsResultKnown && activityResumed
+                && pauseGeneration == pauseAtLaunch) {
             settingsResultKnown = false;
             finishSettingsWait();
         }
