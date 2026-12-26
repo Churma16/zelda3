@@ -2,6 +2,7 @@ package com.churma.zelda3;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.os.Bundle;
@@ -20,9 +21,12 @@ import java.util.List;
 public class SettingsActivity extends Activity {
     private static final String PREFS = "zelda3";
     private static final String PREF_PRESET = "preset";
+    private static final int REQ_REMAP = 200;
+    static final String EXTRA_CHANGED = "changed";
 
     private File ini;
     private TextView status;
+    private boolean changed;
 
     private static final class Setting {
         final String section, key, label;
@@ -101,16 +105,10 @@ public class SettingsActivity extends Activity {
             toggle("General", "Autosave", "Autosave"),
     };
 
-    private static final String LAYOUT_DEFAULT =
-            "DpadUp,DpadDown,DpadLeft,DpadRight,Back,Start,B,A,Y,X,Lb,Rb";
-    private static final String LAYOUT_XBOX_ACTION =
-            "DpadUp,DpadDown,DpadLeft,DpadRight,Back,Start,A,X,B,Y,Lb,Rb";
-    private static final String LAYOUT_XBOX_LABELS =
-            "DpadUp,DpadDown,DpadLeft,DpadRight,Back,Start,A,B,X,Y,Lb,Rb";
-
     private static final Setting[] CONTROLS = {
             choice("GamepadMap", "Controls", "Controller layout",
-                    new String[]{LAYOUT_DEFAULT, LAYOUT_XBOX_ACTION, LAYOUT_XBOX_LABELS},
+                    new String[]{IniEditor.LAYOUT_DEFAULT, IniEditor.LAYOUT_XBOX_ACTION,
+                            IniEditor.LAYOUT_XBOX_LABELS},
                     new String[]{
                             "Default (positional)",
                             "Xbox action (X attack, Y item, A dash, B map/back)",
@@ -127,6 +125,8 @@ public class SettingsActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (savedInstanceState != null)
+            changed = savedInstanceState.getBoolean(EXTRA_CHANGED, false);
         ini = new File(getFilesDir(), "zelda3.ini");
         setContentView(buildUi());
     }
@@ -148,7 +148,8 @@ public class SettingsActivity extends Activity {
         root.addView(title);
 
         TextView note = new TextView(this);
-        note.setText("Changes are saved to zelda3.ini and apply the next time the game starts. "
+        note.setText("Changes are saved to zelda3.ini. In the game, the Settings screen restarts "
+                + "the game and keeps your progress; from the launcher they apply next time you play. "
                 + "The game menu has one-shot cheats and save states.");
         note.setTextColor(Color.rgb(170, 180, 195));
         note.setTextSize(13);
@@ -172,6 +173,7 @@ public class SettingsActivity extends Activity {
         addGroup(root, "Quality of life", QOL);
         addGroup(root, "Companion app", COMPANION);
         addGroup(root, "Controls", CONTROLS);
+        addRemapButton(root);
         addAndroidGroup(root);
 
         return scroll;
@@ -184,12 +186,21 @@ public class SettingsActivity extends Activity {
             try {
                 IniEditor.applyPreset(ini, preset);
                 prefs().edit().putString(PREF_PRESET, preset).apply();
+                changed = true;
                 Toast.makeText(this, "Preset saved. Restart the game to apply.", Toast.LENGTH_LONG).show();
                 recreate();
             } catch (Exception e) {
                 Toast.makeText(this, "Could not save: " + e.getMessage(), Toast.LENGTH_LONG).show();
             }
         });
+        root.addView(button, buttonParams());
+    }
+
+    private void addRemapButton(LinearLayout root) {
+        Button button = new Button(this);
+        button.setText("Per-button controller mapping…");
+        button.setOnClickListener(v -> startActivityForResult(
+                new Intent(this, RemapActivity.class), REQ_REMAP));
         root.addView(button, buttonParams());
     }
 
@@ -217,7 +228,8 @@ public class SettingsActivity extends Activity {
         toggle.setChecked(prefs().getBoolean("hideTouchWithController", true));
         toggle.setOnCheckedChangeListener((buttonView, isChecked) -> {
             prefs().edit().putBoolean("hideTouchWithController", isChecked).apply();
-            status.setText("Saved. Applies the next time the game starts.");
+            changed = true;
+            status.setText("Saved.");
         });
         row.addView(toggle);
         root.addView(row);
@@ -276,21 +288,45 @@ public class SettingsActivity extends Activity {
         for (int i = 0; i < setting.values.length; i++)
             if (setting.values[i].replace(" ", "").equals(value.replace(" ", "")))
                 return setting.labels[i];
+        if ("GamepadMap".equals(setting.section) && "Controls".equals(setting.key))
+            return "Custom (per-button mapping)";
         return setting.labels[0];
     }
 
     private void write(Setting setting, String value) {
         try {
-            IniEditor.setValue(ini, setting.section, setting.key, value);
-            if ("GamepadMap".equals(setting.section) && "Controls".equals(setting.key)) {
-                IniEditor.setValue(ini, "General", "ContextualBack",
-                        LAYOUT_XBOX_ACTION.equals(value) ? "1" : "0");
-            }
+            if ("GamepadMap".equals(setting.section) && "Controls".equals(setting.key))
+                IniEditor.setGamepadControls(ini, value);
+            else
+                IniEditor.setValue(ini, setting.section, setting.key, value);
             prefs().edit().putString(PREF_PRESET, IniEditor.CUSTOM).apply();
+            changed = true;
             status.setText("Saved. Restart the game to apply.");
         } catch (Exception e) {
             status.setText("Could not save: " + e.getMessage());
         }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_REMAP && resultCode == RESULT_OK) {
+            changed = true;
+            recreate();
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putBoolean(EXTRA_CHANGED, changed);
+    }
+
+    @Override
+    public void finish() {
+        if (changed)
+            setResult(RESULT_OK, new Intent().putExtra(EXTRA_CHANGED, true));
+        super.finish();
     }
 
     private SharedPreferences prefs() {

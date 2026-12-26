@@ -20,6 +20,12 @@ final class IniEditor {
     static final String CLASSIC_WIDESCREEN = "classic_widescreen";
     static final String CLASSIC = "classic";
     static final String CUSTOM = "custom";
+    static final String LAYOUT_DEFAULT =
+            "DpadUp,DpadDown,DpadLeft,DpadRight,Back,Start,B,A,Y,X,Lb,Rb";
+    static final String LAYOUT_XBOX_ACTION =
+            "DpadUp,DpadDown,DpadLeft,DpadRight,Back,Start,A,X,B,Y,Lb,Rb";
+    static final String LAYOUT_XBOX_LABELS =
+            "DpadUp,DpadDown,DpadLeft,DpadRight,Back,Start,A,B,X,Y,Lb,Rb";
 
     private static final String[] TOGGLES = {
             "ItemSwitchLR", "ShowMaxItemsInYellow", "MoreActiveBombs", "CarryMoreRupees",
@@ -58,6 +64,14 @@ final class IniEditor {
         } catch (IOException ignored) {
         }
         return dflt;
+    }
+
+    static void setGamepadControls(File file, String value) throws IOException {
+        setValue(file, "GamepadMap", "Controls", value);
+        if (LAYOUT_XBOX_ACTION.equals(value))
+            setValue(file, "General", "ContextualBack", "1");
+        else if (LAYOUT_DEFAULT.equals(value) || LAYOUT_XBOX_LABELS.equals(value))
+            setValue(file, "General", "ContextualBack", "0");
     }
 
     static void setValue(File file, String section, String key, String value) throws IOException {
